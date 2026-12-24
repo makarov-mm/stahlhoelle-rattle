@@ -12,7 +12,15 @@ Stahlhölle is a first-person shooter with real-time ray tracing on Windows. Fig
 
 **[⬇ Download the latest release of the original C++ game (Windows x64, ZIP)](https://github.com/makarov-mm/stahlhoelle-public/releases/latest/download/Stahlhoelle-Windows-x64.zip)** · [Release notes](https://github.com/makarov-mm/stahlhoelle-public/releases/latest)
 
-![The Intake level in Stahlhölle, looking across the flooded turbine hall with an axe equipped](docs/intake.png)
+*Screenshots from the original C++ game.*
+
+![The turbine and flooded walkway in Intake](https://raw.githubusercontent.com/makarov-mm/stahlhoelle-public/main/screenshots/intake.png)
+
+| Incubation lab | Glacier |
+| --- | --- |
+| ![Two specimens suspended in illuminated tanks](https://raw.githubusercontent.com/makarov-mm/stahlhoelle-public/main/screenshots/incubation.png) | ![Ice formations around the landing in Glacier](https://raw.githubusercontent.com/makarov-mm/stahlhoelle-public/main/screenshots/glacier.png) |
+| **Inferno** | **Citadel** |
+| ![The entrance to Inferno beneath a stone arch](https://raw.githubusercontent.com/makarov-mm/stahlhoelle-public/main/screenshots/inferno.png) | ![Citadel gameplay with the map and current objective visible](https://raw.githubusercontent.com/makarov-mm/stahlhoelle-public/main/screenshots/citadel.png) |
 
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/makarov-mm?style=flat&logo=github)](https://github.com/sponsors/makarov-mm)
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/makarov-mm/)
