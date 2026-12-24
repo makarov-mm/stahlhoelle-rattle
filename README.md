@@ -1,9 +1,12 @@
-# Stahlhölle
+# Stahlhölle — Rattle port
 
 [![Code licence MIT](https://img.shields.io/badge/code-MIT-blue)](LICENSE)
 [![Asset licences](docs/asset-licences.svg)](docs/rights.md)
+[![Rattle](https://img.shields.io/badge/Rattle-573D87)](https://github.com/anthropics/rattle)
 ![C++](https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&logoColor=white)
 ![Windows with Vulkan](https://img.shields.io/badge/Windows-Vulkan-AC162C?logo=vulkan&logoColor=white)
+
+This port moves campaign generation, level construction, enemy AI and Deathmatch bots from the [original C++ game](https://github.com/makarov-mm/stahlhoelle) to [Rattle](https://github.com/anthropics/rattle). Rendering, physics and audio remain in C++. The port requires WSL 2.
 
 Stahlhölle is a first-person shooter with real-time ray tracing on Windows. Fight through nine procedurally generated levels, find each key and defeat the guards sealing the next portal.
 
@@ -22,7 +25,7 @@ Each run starts at familiar entrances but changes the routes between them. Switc
 
 ## Building and running
 
-The game is written in C++. It leaves the campaigns, the construction of the levels, the behaviour of the enemies and the deathmatch bots to a worker in [Rattle](https://github.com/anthropics/rattle), a verified Rust-like language. Rattle targets only x86-64 Linux, so the worker runs in WSL 2. The game starts it and can't run without it.
+Build both the Windows game and the [Rattle worker](rattle/README.md#build). The game starts the worker in WSL 2 and needs it throughout the session.
 
 ### Game
 
