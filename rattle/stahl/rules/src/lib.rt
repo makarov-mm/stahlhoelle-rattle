@@ -1,0 +1,31 @@
+//! A distance of 255 means the room is unreachable. Zero is the source itself.
+#[total]
+pub fn score(start: u8, guard: u8) -> Option<u32>
+    ensures eligible {
+        (s : ℕ) → result ≡ Some s →
+            (0 < start) × (start < 255) × (0 < guard) × (guard < 255) × (0 < s) × (s ≤ 25654)
+    }
+    ensures nearer_start {
+        0 < start → start ≤ guard → guard < 255 → result ≡ Some (start * 100 + start)
+    }
+    ensures nearer_guard {
+        0 < guard → guard < start → start < 255 → result ≡ Some (guard * 100 + start)
+    }
+{
+    if start == 0 || guard == 0 || start == 255 || guard == 255 {
+        None
+    } else {
+        let near = if start <= guard { start } else { guard };
+        Some((near as u32) * 100 + (start as u32))
+    }
+}
+
+// Only the guard hall and exit belong behind the lock.
+#[total]
+pub fn valid_room(sealed: bool, start: u8, guard: u8) -> bool
+    ensures connected { result ≡ true → guard < 255 }
+    ensures locked { sealed ≡ true → (result ≡ true ↔ (start ≡ 255) × (guard < 255)) }
+    ensures accessible { sealed ≡ false → (result ≡ true ↔ (start < 255) × (guard < 255)) }
+{
+    guard != 255 && (start == 255) == sealed
+}

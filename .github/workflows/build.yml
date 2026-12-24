@@ -1,0 +1,30 @@
+name: Build and verify
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk --yes --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$sdk -or !(Test-Path "$sdk\Bin\glslangValidator.exe")) { throw "Vulkan SDK missing" }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+      - run: cmake -S . -B build -A x64 -DBUILD_TESTING=ON
+      - run: cmake --build build --config Release --parallel 4
+      # The other checks run the game, which needs the Rattle worker and WSL 2.
+      - run: ctest --test-dir build -C Release -R asset_inventory --output-on-failure --no-tests=error

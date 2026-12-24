@@ -1,0 +1,253 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define SOFTWARE_BVH 1
+#include "common.glsl"
+#include "hit.glsl"
+
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=kBindingBvhNodes,std430) readonly buffer BvhNodes { BvhNode bvhNodes[]; };
+layout(set=0,binding=kBindingBvhTris,std430) readonly buffer BvhTriangles { BvhTri bvhTris[]; };
+layout(set=0,binding=kBindingBvhInstances,std430) readonly buffer BvhInstances { BvhInstance bvhInstances[]; };
+
+#include "trace.glsl"
+
+vec3 safeInvDir(vec3 d) {
+    const float huge=1e30;
+    return vec3(abs(d.x)>1e-8?1./d.x:(d.x>=0.?huge:-huge),
+                abs(d.y)>1e-8?1./d.y:(d.y>=0.?huge:-huge),
+                abs(d.z)>1e-8?1./d.z:(d.z>=0.?huge:-huge));
+}
+
+float hitAabb(BvhNode node,vec3 o,vec3 invD,float tMin,float tMax) {
+    vec3 t0=(vec3(node.loX,node.loY,node.loZ)-o)*invD;
+    vec3 t1=(vec3(node.hiX,node.hiY,node.hiZ)-o)*invD;
+    vec3 lo=min(t0,t1),hi=max(t0,t1);
+    float enter=max(max(tMin,lo.x),max(lo.y,lo.z));
+    float leave=min(min(tMax,hi.x),min(hi.y,hi.z));
+    return enter<=leave?enter:-1.;
+}
+
+mat4x3 rowsToMat4x3(vec4 r0,vec4 r1,vec4 r2) {
+    return mat4x3(vec3(r0.x,r1.x,r2.x),
+                  vec3(r0.y,r1.y,r2.y),
+                  vec3(r0.z,r1.z,r2.z),
+                  vec3(r0.w,r1.w,r2.w));
+}
+
+HitPayload traceSurface(vec3 o,vec3 d,uint mask) {
+    HitPayload miss;
+    miss.t=-1.;
+    uint root=frame.state.w;
+    if(root==kInvalidBvhIndex) return miss;
+
+    float closestT=140.;
+    uint bestInst=kInvalidBvhIndex,bestPrim=0u;
+    vec2 bestBary=vec2(0.);
+
+    vec3 worldInvD=safeInvDir(d);
+    uint tlasStack[kBvhStackSize];
+    int tlasTop=0;
+    uint tlasCur=root;
+    if(hitAabb(bvhNodes[tlasCur],o,worldInvD,eps,closestT)<0.) return miss;
+
+    for(;;) {
+        BvhNode tnode=bvhNodes[tlasCur];
+        uint tCount=tnode.primCount;
+        if(tCount>0u) {
+            uint firstInst=tnode.leftOrFirst;
+            for(uint k=0u;k<tCount;k++) {
+                BvhInstance inst=bvhInstances[firstInst+k];
+                if((inst.info.z&mask)==0u) continue;
+                vec3 oObj=vec3(dot(inst.worldToObj0.xyz,o)+inst.worldToObj0.w,
+                               dot(inst.worldToObj1.xyz,o)+inst.worldToObj1.w,
+                               dot(inst.worldToObj2.xyz,o)+inst.worldToObj2.w);
+                vec3 dObj=vec3(dot(inst.worldToObj0.xyz,d),
+                               dot(inst.worldToObj1.xyz,d),
+                               dot(inst.worldToObj2.xyz,d));
+                vec3 objInvD=safeInvDir(dObj);
+                uint bCur=inst.info.x;
+                if(hitAabb(bvhNodes[bCur],oObj,objInvD,eps,closestT)<0.) continue;
+
+                uint blasStack[kBvhStackSize];
+                int blasTop=0;
+                for(;;) {
+                    BvhNode bnode=bvhNodes[bCur];
+                    uint bCount=bnode.primCount;
+                    if(bCount>0u) {
+                        uint firstTri=bnode.leftOrFirst;
+                        for(uint j=0u;j<bCount;j++) {
+                            BvhTri tri=bvhTris[firstTri+j];
+                            vec3 e1=tri.e1.xyz,e2=tri.e2.xyz;
+                            vec3 h=cross(dObj,e2);
+                            float det=dot(e1,h);
+                            if(abs(det)<1e-8) continue;
+                            float invDet=1./det;
+                            vec3 s=oObj-vec3(tri.v0x,tri.v0y,tri.v0z);
+                            float u=dot(s,h)*invDet;
+                            if(u<0.||u>1.) continue;
+                            vec3 q=cross(s,e1);
+                            float v=dot(dObj,q)*invDet;
+                            if(v<0.||u+v>1.) continue;
+                            float t=dot(e2,q)*invDet;
+                            if(t>=eps&&t<closestT) {
+                                closestT=t;
+                                bestInst=firstInst+k;
+                                bestPrim=tri.primId;
+                                bestBary=vec2(u,v);
+                            }
+                        }
+                    } else {
+                        uint left=bnode.leftOrFirst,right=left+1u;
+                        float tL=hitAabb(bvhNodes[left],oObj,objInvD,eps,closestT);
+                        float tR=hitAabb(bvhNodes[right],oObj,objInvD,eps,closestT);
+                        if(tL>=0.&&tR>=0.) {
+                            bool leftFirst=tL<=tR;
+                            if(blasTop<kBvhStackSize) blasStack[blasTop++]=leftFirst?right:left;
+                            bCur=leftFirst?left:right;
+                            continue;
+                        }
+                        if(tL>=0.||tR>=0.) {
+                            bCur=tL>=0.?left:right;
+                            continue;
+                        }
+                    }
+                    bool popped=false;
+                    while(blasTop>0) {
+                        bCur=blasStack[--blasTop];
+                        if(hitAabb(bvhNodes[bCur],oObj,objInvD,eps,closestT)>=0.) {
+                            popped=true;
+                            break;
+                        }
+                    }
+                    if(!popped) break;
+                }
+            }
+        } else {
+            uint left=tnode.leftOrFirst,right=left+1u;
+            float tL=hitAabb(bvhNodes[left],o,worldInvD,eps,closestT);
+            float tR=hitAabb(bvhNodes[right],o,worldInvD,eps,closestT);
+            if(tL>=0.&&tR>=0.) {
+                bool leftFirst=tL<=tR;
+                if(tlasTop<kBvhStackSize) tlasStack[tlasTop++]=leftFirst?right:left;
+                tlasCur=leftFirst?left:right;
+                continue;
+            }
+            if(tL>=0.||tR>=0.) {
+                tlasCur=tL>=0.?left:right;
+                continue;
+            }
+        }
+        bool popped=false;
+        while(tlasTop>0) {
+            tlasCur=tlasStack[--tlasTop];
+            if(hitAabb(bvhNodes[tlasCur],o,worldInvD,eps,closestT)>=0.) {
+                popped=true;
+                break;
+            }
+        }
+        if(!popped) break;
+    }
+
+    if(bestInst==kInvalidBvhIndex) return miss;
+    BvhInstance hitInst=bvhInstances[bestInst];
+    return surfaceHit(hitInst.info.y,bestPrim,bestBary,
+                      rowsToMat4x3(hitInst.worldToObj0,hitInst.worldToObj1,hitInst.worldToObj2),
+                      rowsToMat4x3(hitInst.objToWorld0,hitInst.objToWorld1,hitInst.objToWorld2),
+                      d,closestT,pixelSpread());
+}
+
+bool visible(vec3 o,vec3 d,float distance) {
+    uint root=frame.state.w;
+    if(root==kInvalidBvhIndex) return true;
+    float tMax=max(eps,distance-.02);
+    vec3 worldInvD=safeInvDir(d);
+    uint tlasStack[kBvhStackSize];
+    int tlasTop=0;
+    uint tlasCur=root;
+    if(hitAabb(bvhNodes[tlasCur],o,worldInvD,eps,tMax)<0.) return true;
+
+    for(;;) {
+        BvhNode tnode=bvhNodes[tlasCur];
+        uint tCount=tnode.primCount;
+        if(tCount>0u) {
+            uint firstInst=tnode.leftOrFirst;
+            for(uint k=0u;k<tCount;k++) {
+                BvhInstance inst=bvhInstances[firstInst+k];
+                if((inst.info.z&33u)==0u) continue;
+                vec3 oObj=vec3(dot(inst.worldToObj0.xyz,o)+inst.worldToObj0.w,
+                               dot(inst.worldToObj1.xyz,o)+inst.worldToObj1.w,
+                               dot(inst.worldToObj2.xyz,o)+inst.worldToObj2.w);
+                vec3 dObj=vec3(dot(inst.worldToObj0.xyz,d),
+                               dot(inst.worldToObj1.xyz,d),
+                               dot(inst.worldToObj2.xyz,d));
+                vec3 objInvD=safeInvDir(dObj);
+                uint bCur=inst.info.x;
+                if(hitAabb(bvhNodes[bCur],oObj,objInvD,eps,tMax)<0.) continue;
+
+                uint blasStack[kBvhStackSize];
+                int blasTop=0;
+                for(;;) {
+                    BvhNode bnode=bvhNodes[bCur];
+                    uint bCount=bnode.primCount;
+                    if(bCount>0u) {
+                        uint firstTri=bnode.leftOrFirst;
+                        for(uint j=0u;j<bCount;j++) {
+                            BvhTri tri=bvhTris[firstTri+j];
+                            vec3 e1=tri.e1.xyz,e2=tri.e2.xyz;
+                            vec3 h=cross(dObj,e2);
+                            float det=dot(e1,h);
+                            if(abs(det)<1e-8) continue;
+                            float invDet=1./det;
+                            vec3 s=oObj-vec3(tri.v0x,tri.v0y,tri.v0z);
+                            float u=dot(s,h)*invDet;
+                            if(u<0.||u>1.) continue;
+                            vec3 q=cross(s,e1);
+                            float v=dot(dObj,q)*invDet;
+                            if(v<0.||u+v>1.) continue;
+                            float t=dot(e2,q)*invDet;
+                            if(t>=eps&&t<=tMax) return false;
+                        }
+                    } else {
+                        uint left=bnode.leftOrFirst,right=left+1u;
+                        float tL=hitAabb(bvhNodes[left],oObj,objInvD,eps,tMax);
+                        float tR=hitAabb(bvhNodes[right],oObj,objInvD,eps,tMax);
+                        if(tL>=0.&&tR>=0.) {
+                            bool leftFirst=tL<=tR;
+                            if(blasTop<kBvhStackSize) blasStack[blasTop++]=leftFirst?right:left;
+                            bCur=leftFirst?left:right;
+                            continue;
+                        }
+                        if(tL>=0.||tR>=0.) {
+                            bCur=tL>=0.?left:right;
+                            continue;
+                        }
+                    }
+                    if(blasTop==0) break;
+                    bCur=blasStack[--blasTop];
+                }
+            }
+        } else {
+            uint left=tnode.leftOrFirst,right=left+1u;
+            float tL=hitAabb(bvhNodes[left],o,worldInvD,eps,tMax);
+            float tR=hitAabb(bvhNodes[right],o,worldInvD,eps,tMax);
+            if(tL>=0.&&tR>=0.) {
+                bool leftFirst=tL<=tR;
+                if(tlasTop<kBvhStackSize) tlasStack[tlasTop++]=leftFirst?right:left;
+                tlasCur=leftFirst?left:right;
+                continue;
+            }
+            if(tL>=0.||tR>=0.) {
+                tlasCur=tL>=0.?left:right;
+                continue;
+            }
+        }
+        if(tlasTop==0) break;
+        tlasCur=tlasStack[--tlasTop];
+    }
+    return true;
+}
+
+void main() {
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy), size=imageSize(accumulation);
+    if(all(lessThan(pixel,size))) renderPixel(pixel,size);
+}

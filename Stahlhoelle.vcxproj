@@ -1,0 +1,261 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{173B9E61-D19F-456F-8A76-2D6042582B63}</ProjectGuid>
+    <RootNamespace>Stahlhoelle</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <!-- Always run MSBuild, so the pre-build step picks up shader-only edits. -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)bin\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)obj\$(ProjectName)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpplatest</LanguageStandard>
+      <ConformanceMode>true</ConformanceMode>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;$(ProjectDir);$(VULKAN_SDK)\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <WarningLevel>Level4</WarningLevel>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>vulkan-1.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PreBuildEvent>
+      <Command>call "$(ProjectDir)compile_shaders.bat" "$(OutDir)shaders"
+if errorlevel 1 exit /b 1
+"$(SystemRoot)\System32\xcopy.exe" /Y /I /E /D /Q "$(ProjectDir)assets" "$(OutDir)assets"</Command>
+      <Message>Compiling ray tracing shaders to SPIR-V and copying assets...</Message>
+    </PreBuildEvent>
+
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <DebugInformationFormat>OldStyle</DebugInformationFormat>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <DebugInformationFormat>None</DebugInformationFormat>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ClCompile Include="src\app\CommandLine.cpp" />
+    <ClCompile Include="src\app\Game.cpp" />
+    <ClCompile Include="src\app\GpuHealth.cpp" />
+    <ClCompile Include="src\app\GameLoop.cpp" />
+    <ClCompile Include="src\app\GameSession.cpp" />
+    <ClCompile Include="src\app\MovementInput.cpp" />
+    <ClCompile Include="src\ui\MenuPage.cpp" />
+    <ClCompile Include="src\app\Benchmark.cpp" />
+    <ClCompile Include="src\ui\GameHud.cpp" />
+    <ClCompile Include="src\app\GameFeedback.cpp" />
+    <ClCompile Include="src\app\Controls.cpp" />
+    <ClCompile Include="src\ui\Localization.cpp" />
+    <ClCompile Include="src\app\Menu.cpp" />
+    <ClCompile Include="src\app\PhotoMode.cpp" />
+    <ClCompile Include="src\app\Settings.cpp" />
+    <ClCompile Include="src\assets\Actors.cpp" />
+    <ClCompile Include="src\assets\CharacterModel.cpp" />
+    <ClCompile Include="src\assets\Lz4.cpp" />
+    <ClCompile Include="src\assets\Model.cpp" />
+    <ClCompile Include="src\assets\SceneryModels.cpp" />
+    <ClCompile Include="src\assets\Skin.cpp" />
+    <ClCompile Include="src\assets\WallPanels.cpp" />
+    <ClCompile Include="src\audio\SceneryAudio.cpp" />
+    <ClCompile Include="src\audio\Sound.cpp" />
+    <ClCompile Include="src\game\ai\Garrison.cpp" />
+    <ClCompile Include="src\game\Blood.cpp" />
+    <ClCompile Include="src\game\modes\Rewards.cpp" />
+    <ClCompile Include="src\game\modes\FieldMissions.cpp" />
+    <ClCompile Include="src\storage\SaveSlots.cpp" />
+    <ClCompile Include="src\game\modes\ArenaRules.cpp" />
+    <ClCompile Include="src\game\modes\Events.cpp" />
+    <ClCompile Include="src\game\Atmosphere.cpp" />
+    <ClCompile Include="src\game\Challenge.cpp" />
+    <ClCompile Include="src\game\Deathmatch.cpp" />
+    <ClCompile Include="src\game\Effects.cpp" />
+    <ClCompile Include="src\game\Player.cpp" />
+    <ClCompile Include="src\game\Props.cpp" />
+    <ClCompile Include="src\game\Station.cpp" />
+    <ClCompile Include="src\game\WaterInteraction.cpp" />
+    <ClCompile Include="src\levels\BuildLevel.cpp" />
+    <ClCompile Include="src\levels\Campaign.cpp" />
+    <ClCompile Include="src\levels\Level.cpp" />
+    <ClCompile Include="src\levels\ScenePlan.cpp" />
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\physics\ContactWorld.cpp" />
+    <ClCompile Include="src\platform\RattleLink.cpp" />
+    <ClCompile Include="src\platform\windows\RattleWorker.cpp" />
+    <ClCompile Include="src\platform\windows\Window.cpp" />
+    <ClCompile Include="src\render\Bvh.cpp" />
+    <ClCompile Include="src\render\Hud.cpp" />
+    <ClCompile Include="src\render\RenderScene.cpp" />
+    <ClCompile Include="src\render\vulkan\Renderer.cpp" />
+    <ClCompile Include="src\render\vulkan\Swapchain.cpp" />
+    <ClCompile Include="src\render\vulkan\Vulkan.cpp" />
+    <ClCompile Include="src\render\vulkan\VulkanContext.cpp" />
+    <ClCompile Include="src\storage\Records.cpp" />
+    <ClCompile Include="src\storage\Checkpoint.cpp" />
+    <ClCompile Include="src\world\Builder.cpp" />
+    <ClCompile Include="src\world\Machinery.cpp" />
+    <ClCompile Include="src\world\Scene.cpp" />
+    <ClCompile Include="src\world\SceneryMotion.cpp" />
+    <ClCompile Include="src\world\Twin.cpp" />
+    <ClCompile Include="tests\CampaignCheck.cpp" />
+    <ClCompile Include="third_party\stb_vorbis.c">
+      <CompileAs>CompileAsC</CompileAs>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\app\CommandLine.h" />
+    <ClInclude Include="src\app\Game.h" />
+    <ClInclude Include="src\app\GpuHealth.h" />
+    <ClInclude Include="src\app\GameLoop.h" />
+    <ClInclude Include="src\app\GameSession.h" />
+    <ClInclude Include="src\app\MovementInput.h" />
+    <ClInclude Include="src\ui\MenuPage.h" />
+    <ClInclude Include="src\app\Benchmark.h" />
+    <ClInclude Include="src\ui\GameHud.h" />
+    <ClInclude Include="src\app\GameFeedback.h" />
+    <ClInclude Include="src\app\Controls.h" />
+    <ClInclude Include="src\ui\Phrases.inc" />
+    <ClInclude Include="src\ui\Localization.h" />
+    <ClInclude Include="src\app\Menu.h" />
+    <ClInclude Include="src\app\PhotoMode.h" />
+    <ClInclude Include="src\app\Settings.h" />
+    <ClInclude Include="src\assets\Actors.h" />
+    <ClInclude Include="src\assets\CharacterModel.h" />
+    <ClInclude Include="src\assets\Lz4.h" />
+    <ClInclude Include="src\assets\Model.h" />
+    <ClInclude Include="src\assets\SceneryModels.h" />
+    <ClInclude Include="src\assets\Skin.h" />
+    <ClInclude Include="src\assets\WallPanels.h" />
+    <ClInclude Include="src\audio\SceneryAudio.h" />
+    <ClInclude Include="src\audio\Sound.h" />
+    <ClInclude Include="src\core\Camera.h" />
+    <ClInclude Include="src\core\Parallel.h" />
+    <ClInclude Include="src\core\Vec3.h" />
+    <ClInclude Include="src\game\ai\Garrison.h" />
+    <ClInclude Include="src\assets\AssetCache.h" />
+    <ClInclude Include="src\storage\SaveSlots.h" />
+    <ClInclude Include="src\game\Challenge.h" />
+    <ClInclude Include="src\game\Deathmatch.h" />
+    <ClInclude Include="src\game\Effects.h" />
+    <ClInclude Include="src\game\Wound.h" />
+    <ClInclude Include="src\game\Items.h" />
+    <ClInclude Include="src\game\Loadout.h" />
+    <ClInclude Include="src\game\Player.h" />
+    <ClInclude Include="src\game\Props.h" />
+    <ClInclude Include="src\game\Simulation.h" />
+    <ClInclude Include="src\game\Station.h" />
+    <ClInclude Include="src\game\WaterInteraction.h" />
+    <ClInclude Include="src\levels\BuildLevel.h" />
+    <ClInclude Include="src\levels\Campaign.h" />
+    <ClInclude Include="src\levels\Level.h" />
+    <ClInclude Include="src\levels\LevelId.h" />
+    <ClInclude Include="src\levels\LevelThemes.h" />
+    <ClInclude Include="src\levels\Objectives.h" />
+    <ClInclude Include="src\levels\Population.h" />
+    <ClInclude Include="src\levels\ScenePlan.h" />
+    <ClInclude Include="src\levels\Terminal.h" />
+    <ClInclude Include="src\physics\ContactBody.h" />
+    <ClInclude Include="src\physics\ContactWorld.h" />
+    <ClInclude Include="src\platform\Input.h" />
+    <ClInclude Include="src\platform\RattleLink.h" />
+    <ClInclude Include="src\platform\windows\RattleWorker.h" />
+    <ClInclude Include="src\platform\windows\Window.h" />
+    <ClInclude Include="src\render\Bvh.h" />
+    <ClInclude Include="src\render\Hud.h" />
+    <ClInclude Include="src\render\RenderScene.h" />
+    <ClInclude Include="src\render\vulkan\Renderer.h" />
+    <ClInclude Include="src\render\vulkan\Swapchain.h" />
+    <ClInclude Include="src\render\vulkan\Vulkan.h" />
+    <ClInclude Include="src\render\vulkan\VulkanContext.h" />
+    <ClInclude Include="src\storage\Records.h" />
+    <ClInclude Include="src\storage\Checkpoint.h" />
+    <ClInclude Include="src\world\Builder.h" />
+    <ClInclude Include="src\world\Scene.h" />
+    <ClInclude Include="src\world\SceneryMotion.h" />
+    <ClInclude Include="src\world\Twin.h" />
+    <ClInclude Include="tests\CampaignCheck.h" />
+    <ClInclude Include="shaders\lettering.h" />
+    <ClInclude Include="shaders\shared.h" />
+    <ClInclude Include="shaders\typeface.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="shaders\common.glsl" />
+    <None Include="shaders\trace.glsl" />
+    <None Include="shaders\hit.glsl" />
+    <None Include="shaders\surfaces.glsl" />
+    <None Include="shaders\hud.glsl" />
+    <None Include="shaders\raygen.rgen" />
+    <None Include="shaders\closesthit.rchit" />
+    <None Include="shaders\miss.rmiss" />
+    <None Include="shaders\shadow.rmiss" />
+    <None Include="shaders\bvh.comp" />
+    <None Include="shaders\water.comp" />
+    <None Include="shaders\display.comp" />
+    <None Include="compile_shaders.bat" />
+    <None Include="README.md" />
+    <ClInclude Include="src\platform\windows\resource.h" />
+    <Image Include="src\platform\windows\Stahlhoelle.ico" />
+    <ResourceCompile Include="src\platform\windows\Stahlhoelle.rc" />
+  </ItemGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

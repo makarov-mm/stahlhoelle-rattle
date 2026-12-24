@@ -1,0 +1,7 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "progression",
+    deps = ["//library/std"],
+    visibility = ["//stahl:__pkg__"],
+)

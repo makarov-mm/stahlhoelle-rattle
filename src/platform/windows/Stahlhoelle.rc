@@ -1,0 +1,2 @@
+#include "resource.h"
+IDI_STAHLHOELLE ICON "src/platform/windows/Stahlhoelle.ico"

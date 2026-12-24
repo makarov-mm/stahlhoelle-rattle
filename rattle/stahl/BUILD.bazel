@@ -1,0 +1,8 @@
+load("//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "stahl_plan",
+    deps = ["//library/std", "//stahl/rules:progression"],
+    const_eval = True,
+    o3 = True,
+)

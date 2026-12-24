@@ -1,0 +1,10 @@
+<Project>
+  <!-- Solution Clean schedules every project in parallel. Traverse CMake's default
+       build graph through a single root so MSBuild also cleans dependencies serially. -->
+  <Target Name="CleanCMakeBuildGraph" BeforeTargets="Clean">
+    <ItemGroup>
+      <ProjectReference Remove="@(ProjectReference)" />
+      <ProjectReference Include="ALL_BUILD.vcxproj" AdditionalProperties="BuildInParallel=false" />
+    </ItemGroup>
+  </Target>
+</Project>

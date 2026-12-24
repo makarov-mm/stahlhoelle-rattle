@@ -1,0 +1,326 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "shared.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=kBindingHud) readonly buffer HudStatus {HudPacket hud;};
+layout(push_constant) uniform Inputs {FrameConstants frame;};
+layout(set=0,binding=kBindingGuide,rgba32f) uniform readonly image2D guide;
+layout(set=0,binding=kBindingAccumulation,rgba32f) uniform readonly image2D hdr;
+layout(set=0,binding=kBindingOutput,rgba8) uniform writeonly image2D outputImage;
+layout(set=0,binding=kBindingHistoryIn) uniform sampler2D historyIn;
+layout(set=0,binding=kBindingHistoryOut,rgba16f) uniform writeonly image2D historyOut;
+#include "hud.glsl"
+
+vec3 hdrAt(ivec2 p,ivec2 size) {return imageLoad(hdr,clamp(p,ivec2(0),size-1)).rgb;}
+vec3 bright(ivec2 p,ivec2 size) {return max(vec3(0),hdrAt(p,size)-.82);}
+vec3 hdrLinear(vec2 p,ivec2 size) {
+    ivec2 i=ivec2(floor(p)); vec2 f=fract(p);
+    return mix(mix(hdrAt(i,size),hdrAt(i+ivec2(1,0),size),f.x),
+               mix(hdrAt(i+ivec2(0,1),size),hdrAt(i+ivec2(1),size),f.x),f.y);
+}
+float displayLuma(vec3 c) {
+    float l=dot(c,vec3(.299,.587,.114));
+    return sqrt(l/(1.+l));
+}
+
+// World-space contact shading from the primary hit buffer. Ignore translucent
+// surfaces, view models, distant disocclusions and samples behind the tangent plane.
+vec3 primaryPoint(ivec2 pixel,ivec2 extent,float t) {
+    vec2 ndc=(vec2(pixel)+.5)*2./vec2(extent)-1.;
+    return t*normalize(frame.forward.xyz+ndc.x*frame.right.xyz-ndc.y*frame.up.xyz);
+}
+float contactShade(ivec2 pixel,ivec2 extent) {
+    vec4 hit=imageLoad(guide,pixel);
+    if(hit.w<.55 || hit.w>36. || dot(hit.xyz,hit.xyz)<.55)return 1.;
+    vec3 n=normalize(hit.xyz),p=primaryPoint(pixel,extent,hit.w);
+    float radius=clamp(.24*float(extent.y)/(length(frame.up.xyz)*hit.w),2.,52.);
+    float blocked=0.;
+    const vec2 taps[8]=vec2[](vec2(.32,0),vec2(0,.32),vec2(-.32,0),vec2(0,-.32),
+                              vec2(.62,.62),vec2(-.62,.62),vec2(-.62,-.62),vec2(.62,-.62));
+    for(int i=0;i<8;i++){
+        ivec2 q=clamp(pixel+ivec2(round(taps[i]*radius)),ivec2(0),extent-1);
+        float depth=imageLoad(guide,q).w;
+        if(depth<.55 || abs(depth-hit.w)>.84)continue;
+        vec3 delta=primaryPoint(q,extent,depth)-p;
+        float reach=length(delta);
+        float horizon=max(0.,(dot(n,delta)-.012)/max(.02,reach)-.085);
+        blocked+=horizon*(1.-smoothstep(.15,.84,reach));
+    }
+    return max(.54,1.-.18*blocked);
+}
+
+// Edge-directed AA for fixed pixel-centre rays (FXAA mode).
+vec3 antialias(vec2 lowPos,ivec2 traceSize) {
+    vec2 base=lowPos-.5;
+    vec3 center=hdrLinear(base,traceSize);
+    float nw=displayLuma(hdrLinear(base+vec2(-1,-1),traceSize));
+    float ne=displayLuma(hdrLinear(base+vec2(1,-1),traceSize));
+    float sw=displayLuma(hdrLinear(base+vec2(-1,1),traceSize));
+    float se=displayLuma(hdrLinear(base+vec2(1,1),traceSize));
+    float m=displayLuma(center);
+    float low=min(m,min(min(nw,ne),min(sw,se))),high=max(m,max(max(nw,ne),max(sw,se)));
+    if(high-low<max(.0312,high*.10)) return center;
+    vec2 dir=vec2(-(nw+ne-sw-se),nw+sw-ne-se);
+    float reduce=max((nw+ne+sw+se)*.03125,.0078125);
+    dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+reduce),vec2(-5),vec2(5));
+    vec3 inner=.5*(hdrLinear(base-dir/6.,traceSize)+hdrLinear(base+dir/6.,traceSize));
+    vec3 outer=.5*inner+.25*(hdrLinear(base-dir*.5,traceSize)+hdrLinear(base+dir*.5,traceSize));
+    float l=displayLuma(outer);
+    return (l<low || l>high)?inner:outer;
+}
+
+// Single-scale B-spline filter adapted from vulkan-raytracing-ext/atrous.comp (Path Trace mode).
+vec3 denoise(ivec2 p,ivec2 size,vec3 center){
+    vec4 g=imageLoad(guide,p);
+    if(g.w<=0.)return center;
+    float coc=hud.cameraFx.z*abs(g.w-hud.cameraFx.w)/max(.25,g.w);
+    float strength=min(.94,3./sqrt(1.+float(frame.counters.x)))*exp(-coc*18.);
+    if(strength<.12)return center;
+    const float kernel[5]=float[](1.,4.,6.,4.,1.);
+    const vec3 luma=vec3(.299,.587,.114);
+    float lc=dot(center,luma), weights=0.;vec3 sum=vec3(0);
+    for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
+        ivec2 q=clamp(p+ivec2(x,y),ivec2(0),size-1);
+        vec4 geom=imageLoad(guide,q);
+        vec3 sampleColor=imageLoad(hdr,q).rgb;
+        float wn=pow(max(0.,dot(g.xyz,geom.xyz)),64.);
+        float wz=exp(-abs(g.w-geom.w)/(.05+.025*g.w));
+        float wl=exp(-abs(lc-dot(sampleColor,luma))/(.046+.46*lc));
+        float w=kernel[x+2]*kernel[y+2]*wn*wz*wl;
+        sum+=w*sampleColor;weights+=w;
+    }
+    return mix(center,sum/max(weights,.0001),strength);
+}
+
+// ---- Temporal Anti-Aliasing & Temporal Super-Resolution (TSR) ----
+vec3 hdrToPerceptual(vec3 c) {
+    c=max(c,vec3(0.));
+    return c/(1.+max(c.r,max(c.g,c.b)));
+}
+vec3 perceptualToHdr(vec3 c) {
+    c=clamp(c,vec3(0.),vec3(.9992));
+    return c/max(1e-4,1.-max(c.r,max(c.g,c.b)));
+}
+vec3 rgbToYCoCg(vec3 c) {
+    return vec3(.25*c.r+.5*c.g+.25*c.b,.5*c.r-.5*c.b,-.25*c.r+.5*c.g-.25*c.b);
+}
+vec3 yCoCgToRgb(vec3 ycc) {
+    float t=ycc.x-ycc.z;
+    return max(vec3(0.),vec3(t+ycc.y,ycc.x+ycc.z,t-ycc.y));
+}
+
+// 5-tap Jimenez Catmull-Rom bicubic filter using hardware bilinear fetches.
+vec3 sampleHistoryCatmullRom(vec2 uv,vec2 texSize) {
+    vec2 samplePos=uv*texSize;
+    vec2 texPos1=floor(samplePos-.5)+.5;
+    vec2 f=samplePos-texPos1;
+    vec2 w0=f*(-.5+f*(1.-.5*f));
+    vec2 w1=1.+f*f*(-2.5+1.5*f);
+    vec2 w2=f*(.5+f*(2.-1.5*f));
+    vec2 w3=f*f*(-.5+.5*f);
+    vec2 w12=w1+w2;
+    vec2 offset12=w2/max(w12,vec2(1e-5));
+    vec2 invSize=1./texSize;
+    vec2 tc0=(texPos1-1.)*invSize;
+    vec2 tc3=(texPos1+2.)*invSize;
+    vec2 tc12=(texPos1+offset12)*invSize;
+    float s0=w12.x*w0.y, s1=w0.x*w12.y, s2=w12.x*w12.y, s3=w3.x*w12.y, s4=w12.x*w3.y;
+    vec3 sum=textureLod(historyIn,vec2(tc12.x,tc0.y),0.).rgb*s0
+            +textureLod(historyIn,vec2(tc0.x,tc12.y),0.).rgb*s1
+            +textureLod(historyIn,vec2(tc12.x,tc12.y),0.).rgb*s2
+            +textureLod(historyIn,vec2(tc3.x,tc12.y),0.).rgb*s3
+            +textureLod(historyIn,vec2(tc12.x,tc3.y),0.).rgb*s4;
+    return max(vec3(0.),sum/max(s0+s1+s2+s3+s4,1e-5));
+}
+
+bool reprojectDirection(vec3 rel,out vec2 prevUv) {
+    float zCam=dot(rel,hud.prevForward.xyz);
+    if(zCam<=1e-4) {prevUv=vec2(-1.); return false;}
+    float r2=max(dot(hud.prevRight.xyz,hud.prevRight.xyz),1e-6);
+    float u2=max(dot(hud.prevUp.xyz,hud.prevUp.xyz),1e-6);
+    vec2 prevNdc=vec2(dot(rel,hud.prevRight.xyz)/(zCam*r2),
+                     -dot(rel,hud.prevUp.xyz)/(zCam*u2));
+    prevUv=prevNdc*.5+.5;
+    return prevUv.x>=0. && prevUv.x<=1. && prevUv.y>=0. && prevUv.y<=1.;
+}
+
+// Resolves temporal history into `resolvedHdr` (written to historyOut) and returns a subtly sharpened HDR colour.
+vec3 resolveTemporal(ivec2 outPixel,ivec2 outSize,ivec2 traceSize,out vec3 resolvedHdr) {
+    vec2 uv=(vec2(outPixel)+.5)/vec2(outSize);
+    vec2 lowPos=uv*vec2(traceSize);
+    ivec2 centerLow=clamp(ivec2(floor(lowPos)),ivec2(0),traceSize-1);
+
+    bool upscaling=traceSize.x<outSize.x || traceSize.y<outSize.y;
+    const float kernelFalloff=3.;
+    float sharpStrength=upscaling?.28:.16;
+    vec3 m1=vec3(0.),m2=vec3(0.);
+    vec3 cMin=vec3(1e9),cMax=vec3(-1e9);
+    vec3 filteredYcc=vec3(0.);
+    float weightSum=0.;
+    float minDist2=9.;
+
+    vec4 closestGuide=imageLoad(guide,centerLow);
+    float closestT=abs(closestGuide.w)>0.?abs(closestGuide.w):1e9;
+
+    // 3x3 neighbourhood in trace space: subpixel kernel reconstruction, YCoCg moments and foreground depth dilation.
+    vec3 crossMin=vec3(1e9),crossMax=vec3(-1e9),crossSum=vec3(0.);
+    for(int dy=-1;dy<=1;dy++) {
+        for(int dx=-1;dx<=1;dx++) {
+            ivec2 q=clamp(centerLow+ivec2(dx,dy),ivec2(0),traceSize-1);
+            vec3 sHdr=imageLoad(hdr,q).rgb;
+            vec3 sPer=hdrToPerceptual(sHdr);
+            vec3 sYcc=rgbToYCoCg(sPer);
+            m1+=sYcc;
+            m2+=sYcc*sYcc;
+            cMin=min(cMin,sYcc);
+            cMax=max(cMax,sYcc);
+            if(abs(dx)+abs(dy)<=1) {
+                crossMin=min(crossMin,sPer);
+                crossMax=max(crossMax,sPer);
+                if(dx!=0||dy!=0) crossSum+=sPer;
+            }
+            vec2 delta=(vec2(q)+.5+hud.temporal.xy)-lowPos;
+            float d2=dot(delta,delta);
+            minDist2=min(minDist2,d2);
+            float w=exp(-kernelFalloff*d2);
+            filteredYcc+=sYcc*w;
+            weightSum+=w;
+
+            vec4 g=imageLoad(guide,q);
+            float gt=abs(g.w);
+            if(gt>0. && gt<closestT) {
+                closestT=gt;
+                closestGuide=g;
+            }
+        }
+    }
+
+    vec3 currentYcc=filteredYcc/max(weightSum,1e-5);
+    float nLen=length(closestGuide.xyz);
+    bool isWeapon=nLen>1.5;
+    bool isDynamic=nLen>.25 && nLen<.75;
+    bool isReactive=closestGuide.w<0.;
+
+    vec2 prevUv=uv;
+    bool validHistory=hud.temporal.w>.5;
+    if(validHistory && !isWeapon) {
+        vec2 ndc=uv*2.-1.;
+        vec3 rayDir=normalize(frame.forward.xyz+ndc.x*frame.right.xyz-ndc.y*frame.up.xyz);
+        float hitT=abs(closestGuide.w);
+        vec3 rel=hitT>0.?(frame.eye.xyz+hitT*rayDir-hud.prevEye.xyz):rayDir;
+        validHistory=reprojectDirection(rel,prevUv);
+    }
+
+    vec3 resultYcc=currentYcc;
+    if(validHistory) {
+        vec3 histHdr=sampleHistoryCatmullRom(prevUv,vec2(outSize));
+        vec3 histYcc=rgbToYCoCg(hdrToPerceptual(histHdr));
+
+        vec3 mu=m1*(1./9.);
+        vec3 sigma=sqrt(max(vec3(0.),m2*(1./9.)-mu*mu));
+        float pixelMotion=length((uv-prevUv)*vec2(outSize));
+        float gamma=(isWeapon || isDynamic || isReactive)?.72:mix(1.28,.88,clamp(pixelMotion*.08,0.,1.));
+        vec3 boxLo=max(cMin-.04,mu-gamma*sigma);
+        vec3 boxHi=min(cMax+.04,mu+gamma*sigma);
+        vec3 clippedHist=clamp(histYcc,boxLo,boxHi);
+
+        // When upscaling, samples whose jittered ray landed near this output pixel contribute more freshly.
+        float confidence=exp(-2.2*minDist2);
+        float alpha=(isWeapon || isDynamic || isReactive)
+                        ?mix(.20,.36,confidence)
+                        :(upscaling?mix(.045,.13,confidence):.10);
+        resultYcc=mix(clippedHist,currentYcc,alpha);
+    }
+
+    vec3 resolvedPer=yCoCgToRgb(resultYcc);
+    resolvedHdr=perceptualToHdr(resolvedPer);
+
+    // Clamped local contrast-adaptive sharpening (display only, never fed back into historyOut).
+    vec3 sharpenedPer=clamp(resolvedPer+(resolvedPer-crossSum*.25)*sharpStrength,
+                            min(crossMin,resolvedPer),max(crossMax,resolvedPer));
+    return perceptualToHdr(sharpenedPer);
+}
+
+// Narkowicz ACES fit shared by the RT / PT editor's display passes.
+vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), outSize=imageSize(outputImage), traceSize=imageSize(hdr);
+    if(any(greaterThanEqual(p,outSize)))return;
+
+    vec2 uv=(vec2(p)+.5)/vec2(outSize);
+    vec2 lowPos=uv*vec2(traceSize);
+    ivec2 lowPixel=clamp(ivec2(floor(lowPos)),ivec2(0),traceSize-1);
+
+    vec3 bloom=vec3(0.);
+    for(int ring=0;ring<3;ring++) {
+        for(int i=0;i<8;i++){
+            float phi=float(i)*.785398+float(ring)*.37;
+            float radius=(ring==0?2.:ring==1?5.:11.)*float(traceSize.y)/720.;
+            bloom+=bright(lowPixel+ivec2(round(vec2(cos(phi),sin(phi))*radius)),traceSize)*
+                   (ring==0?.060:ring==1?.035:.019);
+        }
+    }
+
+    bool pt=(frame.state.x&1u)!=0u;
+    vec3 hdrPixel;
+    vec3 historyWrite;
+    if(pt) {
+        if(traceSize==outSize) {
+            hdrPixel=denoise(p,traceSize,imageLoad(hdr,p).rgb);
+        } else {
+            ivec2 b=clamp(ivec2(floor(lowPos-.5)),ivec2(0),traceSize-1);
+            vec2 f=clamp(lowPos-.5-vec2(b),vec2(0.),vec2(1.));
+            vec3 d00=denoise(b,traceSize,hdrAt(b,traceSize));
+            vec3 d10=denoise(min(b+ivec2(1,0),traceSize-1),traceSize,hdrAt(b+ivec2(1,0),traceSize));
+            vec3 d01=denoise(min(b+ivec2(0,1),traceSize-1),traceSize,hdrAt(b+ivec2(0,1),traceSize));
+            vec3 d11=denoise(min(b+ivec2(1,1),traceSize-1),traceSize,hdrAt(b+ivec2(1,1),traceSize));
+            hdrPixel=mix(mix(d00,d10,f.x),mix(d01,d11,f.x),f.y);
+        }
+        historyWrite=hdrPixel;
+    } else if(hud.temporal.z>1.5 && hud.cameraFx.z<=0.) {
+        hdrPixel=resolveTemporal(p,outSize,traceSize,historyWrite);
+    } else if(hud.temporal.z>.5) {
+        hdrPixel=antialias(lowPos,traceSize);
+        historyWrite=hdrPixel;
+    } else {
+        hdrPixel=traceSize==outSize?imageLoad(hdr,p).rgb:hdrLinear(lowPos-.5,traceSize);
+        historyWrite=hdrPixel;
+    }
+    imageStore(historyOut,p,vec4(historyWrite,1.));
+
+    // Apply after temporal filtering so off-screen occluders do not trail into history.
+    if(!pt && hud.cameraFx.z<=0.)hdrPixel*=contactShade(lowPixel,traceSize);
+    vec2 centered=uv-.5;
+    float vignette=1.-.32*dot(centered,centered);
+    float exposure=.81*(frame.state.y>0u?float(frame.state.y)*.01:1.);
+    if((frame.state.x&256u)!=0u) {
+        float distanceToSurface=abs(imageLoad(guide,lowPixel).w);
+        vec2 lens=centered*vec2(float(outSize.x)/float(outSize.y),1.);
+        float beam=1.-smoothstep(.10,.29,length(lens));
+        float range=1./(1.+.006*distanceToSurface*distanceToSurface);
+        float lamp=(frame.state.x&512u)!=0u?beam*range:0.;
+        // Preserve the silhouettes of emergency emitters outside the torch cone.
+        hdrPixel=hdrPixel*(vec3(.025,.009,.012)+lamp*vec3(1.5,1.58,1.65));
+        bloom*=.09+lamp;
+    }
+    if((frame.state.x&1024u)!=0u) {
+        float alert=.5+.5*sin(frame.effects.x*4.);
+        hdrPixel+=vec3(.65,.022,.006)*alert*dot(centered,centered);
+    }
+    if(hud.guards[0].w>1.5) {
+        // Anchor a pulsing column of light to the relay, using the traced surface depth.
+        vec2 ndc=uv*2.-1.;
+        vec3 ray=normalize(frame.forward.xyz+ndc.x*frame.right.xyz-ndc.y*frame.up.xyz);
+        float depth=abs(imageLoad(guide,lowPixel).w);
+        vec3 world=frame.eye.xyz+ray*depth;
+        vec2 rel=world.xz-hud.guards[0].xy;
+        float pulse=.65+.35*sin(frame.effects.x*5.);
+        float glow=exp(-dot(rel,rel)*.5)*pulse;
+        float band=1.-smoothstep(.015,.05,abs(fract(world.y*.8-frame.effects.x)-.5));
+        hdrPixel+=vec3(.02,1.4,1.15)*glow*(.5+band);
+    }
+    vec3 c=pow(aces((hdrPixel+bloom*.35)*exposure*vignette),vec3(1./2.2));
+    c=overlay(c,vec2(p),vec2(outSize));
+    imageStore(outputImage,p,vec4(c,1));
+}
