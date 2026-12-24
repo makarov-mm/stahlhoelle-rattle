@@ -152,6 +152,9 @@ bool Settings::change(int row, int delta, bool toggle, const RenderCaps &caps) {
         if (delta != 0)
             fov = kFieldOfView.adjust(fov, delta);
         break;
+    case CameraSway:
+        cameraMotion = !cameraMotion;
+        break;
     case SoundVolume:
         soundVolume = adjust_volume(soundVolume, delta);
         break;
@@ -171,6 +174,10 @@ bool Settings::change(int row, int delta, bool toggle, const RenderCaps &caps) {
         break;
     case RenderMode:
         pathTraced = !pathTraced;
+        break;
+    case IndirectLight:
+        if (caps.indirectLight && !pathTraced)
+            indirectLight = !usesIndirectLight(caps);
         break;
     case AntiAliasingMode:
         // Path tracing accumulates stochastic subpixel rays directly; temporal upscaling requires TAA.
@@ -233,6 +240,7 @@ std::vector<std::string> Settings::menu_lines(int chosen, const RenderCaps &caps
     rows.push_back(entry(MouseSensitivity, "MOUSE SENSITIVITY", percent(mouseSensitivity)));
     rows.push_back(entry(InvertY, "INVERT MOUSE Y", on_off(invertY)));
     rows.push_back(entry(FieldOfView, "FIELD OF VIEW", std::format("{} DEG", fov)));
+    rows.push_back(entry(CameraSway, "CAMERA MOTION", on_off(cameraMotion)));
     rows.push_back(entry(SoundVolume, "SOUND VOLUME", percent(soundVolume)));
     rows.push_back(entry(MusicVolume, "MUSIC VOLUME", percent(musicVolume)));
     rows.push_back(entry(Fullscreen, "FULL SCREEN", on_off(fullscreen)));
@@ -243,6 +251,8 @@ std::vector<std::string> Settings::menu_lines(int chosen, const RenderCaps &caps
                                                 : "HARDWARE",
                          !caps.hardwareRtRetry && (caps.hardwareRt || caps.hardwareRtBlocked)));
     rows.push_back(entry(RenderMode, "RENDER MODE", pathTraced ? "PATH TRACE" : "LIVE RT"));
+    rows.push_back(entry(IndirectLight, "INDIRECT LIGHT", on_off(pathTraced || usesIndirectLight(caps)),
+                         caps.indirectLight && !pathTraced));
     rows.push_back(entry(AntiAliasingMode, "ANTI-ALIASING", aaLabel, canAdjustAA()));
     rows.push_back(entry(Upscaling, "UPSCALING", nearest_scale(renderScale)->label));
     // The levels in memory keep the meshes they were built with until they are built again.
@@ -291,6 +301,8 @@ bool Settings::load(const fs::path &directory) {
             loaded.invertY = value != 0;
         else if (key == "fov")
             loaded.fov = value;
+        else if (key == "camera_motion")
+            loaded.cameraMotion = value != 0;
         else if (key == "sound_volume")
             loaded.soundVolume = value;
         else if (key == "music_volume")
@@ -303,6 +315,8 @@ bool Settings::load(const fs::path &directory) {
             loaded.computeBvh = value != 0;
         else if (key == "path_traced")
             loaded.pathTraced = value != 0;
+        else if (key == "indirect_light")
+            loaded.indirectLight = value != 0;
         else if (key == "anti_aliasing")
             loaded.antiAliasing = static_cast<AntiAliasing>(std::clamp(value, 0, static_cast<int>(AntiAliasing::Taa)));
         else if (key == "render_scale")
@@ -360,6 +374,7 @@ bool Settings::save(const fs::path &directory) const {
         "mouse_sensitivity {}\n"
         "invert_y {}\n"
         "fov {}\n"
+        "camera_motion {}\n"
         "sound_volume {}\n"
         "music_volume {}\n"
         "fullscreen {}\n"
@@ -373,6 +388,7 @@ bool Settings::save(const fs::path &directory) const {
         "show_fps {}\n",
         clean.mouseSensitivity, clean.invertY ? 1 : 0,
         clean.fov,
+        clean.cameraMotion ? 1 : 0,
         clean.soundVolume,
         clean.musicVolume,
         clean.fullscreen ? 1 : 0,
@@ -388,6 +404,8 @@ bool Settings::save(const fs::path &directory) const {
     out << std::format("language {}\nui_scale {}\n", static_cast<int>(clean.language), clean.uiScale);
 
     // Left out while the GPU decides, so that a new GPU gets its own default.
+    if (clean.indirectLight)
+        out << std::format("indirect_light {}\n", *clean.indirectLight ? 1 : 0);
     if (clean.smoothCharacters)
         out << std::format("smooth_characters {}\n", *clean.smoothCharacters ? 1 : 0);
 

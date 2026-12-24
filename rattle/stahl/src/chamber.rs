@@ -153,7 +153,7 @@ fn tanks(to: &mut Canvas, room: &Room<'_>, c: Vec3) {
         if !room.fits(foot, 1.45, 1.45) {
             continue;
         }
-        if to.pods < TANK_PODS {
+        if to.pods.len() < TANK_PODS {
             let mature = (room.id + east) % 2 == 0;
             let f = Frame::facing(foot, vec3(0.0, 0.0, -1.0));
             pod::standing(&mut Brush { to: &mut *to, f }, room.s.roof, b'T', mature, 2.25);

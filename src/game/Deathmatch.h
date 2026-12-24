@@ -2,15 +2,18 @@
 // A match against bots. The Rattle worker keeps the match and decides what the bots do: contest.rs, bot.rs and the
 // files around them in rattle/stahl/src. This side knows what can be seen of it.
 
-#include "game/Loadout.h"
-#include "game/ai/Garrison.h"
+#include "core/Vec3.h"
+#include "game/Breeds.h"
 
 #include <array>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
-class Station;
+namespace rattle {
+class Reader;
+}
 
 struct ArenaRules {
     int minutes = 10, bots = 5, skill = 1;
@@ -28,16 +31,13 @@ class Deathmatch {
     static constexpr std::array names{"YOU", "COBALT", "RUST", "JADE", "GOLD", "VIOLET"};
     static constexpr int evacuation = 180, incubation = 8; // seconds
 
-    // Everybody appears in the first tick.
-    Deathmatch(Scene &, int level, unsigned seed, bool infection = false, ArenaRules rules = {});
-    void tick(Station &, Scene &, Vec3 player, float dt);
+    explicit Deathmatch(bool infection) : infection_(infection) {}
+    // Takes over how the match stands from the worker.
+    void read(rattle::Reader &);
     // Takes time off the clock that the game has skipped.
     void skip(double seconds) { skipped_ += static_cast<float>(seconds); }
-    // Somebody has made a noise that carries as far as `range`.
-    void hear(Scene &, int source, Vec3 at, float range);
-    void damage(Station &, Scene &, int victim, int shooter, float amount, std::optional<Vec3> from = {});
-    // Distance at which a shot meets somebody who is no ally, or `reach`.
-    [[nodiscard]] float trace(Vec3 eye, Vec3 dir, float reach, int shooter, int &victim) const;
+    // The time that the worker doesn't know of yet, seconds.
+    [[nodiscard]] float takeSkipped() { return std::exchange(skipped_, 0.f); }
 
     [[nodiscard]] int size() const { return static_cast<int>(fighters_.size()); }
     [[nodiscard]] Vec3 position(int id) const { return fighters_[id].feet; }
@@ -45,9 +45,6 @@ class Deathmatch {
     [[nodiscard]] bool infected(int id) const { return fighters_[id].infected; }
     [[nodiscard]] int frags(int id) const { return fighters_[id].frags; }
     [[nodiscard]] int humans() const;
-    [[nodiscard]] bool allies(int a, int b) const {
-        return infection_ && a >= 0 && b >= 0 && infected(a) == infected(b);
-    }
     // Seconds that the player still takes to turn into a mutant.
     [[nodiscard]] float transformation() const { return transformation_; }
     [[nodiscard]] float remaining() const { return remaining_; } // seconds
@@ -65,11 +62,6 @@ class Deathmatch {
         bool alive{}, infected{};
         int frags{}, deaths{};
     };
-    struct News;
-    // Tells the worker what has happened, and takes over what can be seen of the match after that.
-    News consult(Scene &, rattle::Writer request);
-    // Lets the rest of the game know, and carries out the bots' shots.
-    void report(Station &, Scene &, const News &);
     [[nodiscard]] std::vector<int> standings() const;
 
     bool infection_;

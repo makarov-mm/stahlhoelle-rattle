@@ -17,7 +17,7 @@ class SaveSlots {
     Thumbnail current;
     void refresh(const std::filesystem::path &root);
     std::filesystem::path folder(int slot) const;
-    bool write(int slot, Player &, Station &);
+    bool write(int slot, Player &, Station &, const Scene &);
     const Thumbnail *preview(int slot) const;
     std::vector<std::string> rows() const;
     bool occupied(int slot) const { return entries_[slot].occupied; }

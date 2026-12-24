@@ -8,7 +8,6 @@ struct Objective {
     Vec3 portal{};                          // on the floor; the level ends for whoever steps in
 };
 inline std::array<Objective, kLevels> objectives;
-inline constexpr float kPortalRadius = 2.f;
 inline constexpr float kPortalHeight = 2.8f; // of its middle, over the floor
 
 // What the player is told with the key, and at the locked door without it.

@@ -1,7 +1,8 @@
-// The save slot: a checksummed text file that is replaced atomically, with the previous autosave kept as a backup.
+// The save slot: a checksummed file that is replaced atomically, with the previous autosave kept as a backup.
 #include "storage/Checkpoint.h"
 #include "game/Player.h"
 #include "game/Station.h"
+#include "platform/RattleLink.h"
 #include "world/Scene.h"
 
 #include "platform/windows/Window.h"
@@ -12,21 +13,17 @@
 #pragma comment(lib, "ole32.lib")
 
 #include <algorithm>
-#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <format>
 #include <fstream>
-#include <iomanip>
-#include <limits>
-#include <locale>
 #include <mutex>
-#include <sstream>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
-#include <type_traits>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -34,14 +31,14 @@ namespace fs = std::filesystem;
 namespace {
 constexpr auto kFolder = "Stahlhoelle";
 constexpr std::string_view kSignature = "STAHLHOELLE";
-constexpr int kVersion = 24; // Raise this with every change to the fields or to the generated campaigns.
+constexpr int kVersion = 26; // Raise this with every change to the fields, to saved.rs or to the generated campaigns.
 constexpr std::size_t kMaxSaveBytes = 8 * 1024 * 1024;
 
 // FNV-1a.
-std::uint32_t checksum(std::string_view bytes) {
+std::uint32_t checksum(std::span<const std::uint8_t> bytes) {
     std::uint32_t h = 2166136261u;
 
-    for (const unsigned char c : bytes) {
+    for (const std::uint8_t c : bytes) {
         h ^= c;
         h *= 16777619u;
     }
@@ -105,203 +102,103 @@ bool Checkpoint::setAsideDamaged() {
     return true;
 }
 
-// Saving and loading walk the same list, so the two cannot drift apart. The level itself is rebuilt on start.
-template <class Visit> void Checkpoint::fields(Visit &visit, Player &p, Station &s) {
-    visit(p.feet_, p.yaw_, p.pitch_, p.vertical_, p.grounded_, p.stairOffset_, p.ladderDirection_, s.visited,
-          s.loadout.health, s.loadout.armour, s.loadout.keys, s.loadout.weapon, s.protection, s.elapsed, s.score.shots,
-          s.score.items, s.score.wounds, s.pumpSeconds, s.pourProgress, s.brokenLights_, s.openPods_);
-    for (auto &rounds : s.loadout.ammo)
-        visit(rounds);
-    for (auto &owned : s.loadout.owned)
-        visit(owned);
-    for (auto &taken : s.taken_)
-        visit(taken);
-    for (auto &rounds : s.remaining_)
-        visit(rounds);
-    for (auto &phase : s.phase_)
-        visit(phase);
-    for (auto &opening : s.opening_)
-        visit(opening);
-    for (auto &lift : s.lift)
-        visit(lift);
-}
-
 namespace {
-template <class Visit, class T, class F> bool sequence(Visit &visit, std::vector<T> &v, std::size_t limit, F element) {
-    auto count = v.size();
+// Visits the length of a list and its entries. Returns false if it is longer than any can be.
+template <class Visit, class List, class Entry>
+bool sequence(Visit &visit, List &list, std::size_t limit, Entry entry) {
+    auto count = static_cast<unsigned>(list.size());
     visit(count);
     if (count > limit)
         return false;
-    v.resize(count);
-    for (auto &item : v)
-        element(item);
+    list.resize(count);
+    for (auto &it : list)
+        entry(it);
     return true;
 }
+
+// What the renderer keeps of a level: marks, wreckage and everything else that has been put somewhere.
 struct WorldImage {
-    struct Platform {
-        float offset, shift;
-        Box box;
-    };
     std::vector<Placement> placements;
-    std::vector<Box> actors, panels;
-    std::vector<Platform> platforms;
     gpu::vec4 terminal{};
     std::array<gpu::vec4, 8> ripples{};
     float clock{};
     unsigned head{};
-    void capture(const Scene &sc) {
-        placements = sc.placements;
-        actors.assign(sc.collision.begin() + sc.firstMovingBox, sc.collision.end());
-        for (auto id : sc.doorColliders)
-            panels.push_back(sc.collision[id]);
-        for (auto &l : sc.lifts)
-            platforms.push_back({l.offset, l.shift, sc.collision[l.collider]});
-        terminal = sc.activeTerminal;
-        ripples = sc.ripples;
-        clock = sc.rippleClock;
-        head = sc.rippleHead;
+
+    WorldImage() = default;
+    explicit WorldImage(const Scene &scene)
+        : placements(scene.placements), terminal(scene.activeTerminal), ripples(scene.ripples),
+          clock(scene.rippleClock), head(scene.rippleHead) {}
+
+    bool fields(auto &visit) {
+        const auto point = [&](gpu::vec4 &p) { visit(p.x, p.y, p.z, p.w); };
+        point(terminal);
+        std::ranges::for_each(ripples, point);
+        visit(clock, head);
+        return sequence(visit, placements, 16000,
+                        [&](Placement &p) { visit(p.shown, p.frame, p.room, p.origin, p.x, p.y, p.z); });
     }
-    template <class V> bool fields(V &v) {
-        auto box = [&](Box &b) { v(b.lo, b.hi); };
-        v(terminal, clock, head);
-        for (auto &w : ripples)
-            v(w);
-        return sequence(v, placements, 16000,
-                        [&](Placement &p) { v(p.shown, p.frame, p.room, p.origin, p.x, p.y, p.z); }) &&
-               sequence(v, actors, enemyCount, box) && sequence(v, panels, doorCount, box) &&
-               sequence(v, platforms, 500, [&](Platform &l) {
-                   v(l.offset, l.shift);
-                   box(l.box);
-               });
-    }
-    bool apply(Scene &sc) const {
-        if (sc.placements.size() != placements.size() || sc.collision.size() - sc.firstMovingBox != actors.size() ||
-            sc.lifts.size() != platforms.size() || panels.size() != doors.size())
+
+    bool apply(Scene &scene) const {
+        const auto known = [](const Placement &p) { return p.room >= -1 && p.room < std::ssize(sectors); };
+        if (scene.placements.size() != placements.size() || !std::ranges::all_of(placements, known))
             return false;
-        for (auto &p : placements)
-            if (p.room < -1 || p.room >= std::ssize(sectors))
-                return false;
-        sc.placements = placements;
-        ++sc.revision;
-        std::ranges::copy(actors, sc.collision.begin() + sc.firstMovingBox);
-        for (std::size_t i = 0; i < panels.size(); ++i)
-            sc.collision[sc.doorColliders[i]] = panels[i];
-        for (std::size_t i = 0; i < platforms.size(); ++i) {
-            auto &l = sc.lifts[i];
-            l.offset = platforms[i].offset;
-            l.shift = platforms[i].shift;
-            l.stepX = l.delta = 0;
-            sc.collision[l.collider] = platforms[i].box;
-        }
-        sc.activeTerminal = terminal;
-        sc.ripples = ripples;
-        sc.rippleClock = clock;
-        sc.rippleHead = head;
+        scene.placements = placements;
+        scene.activeTerminal = terminal;
+        scene.ripples = ripples;
+        scene.rippleClock = clock;
+        scene.rippleHead = head;
+        ++scene.revision;
         return true;
     }
 };
-// Keep the text format independent of compiler padding and native enum representations.
-template <class IO, class T> void component(IO &io, T &value) {
-    using V = std::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<V, Vec3>) {
-        io(value.x);
-        io(value.y);
-        io(value.z);
-    } else if constexpr (std::is_same_v<V, gpu::vec4>) {
-        io(value.x);
-        io(value.y);
-        io(value.z);
-        io(value.w);
-    } else if constexpr (std::is_enum_v<V>) {
-        auto n = static_cast<unsigned>(value);
-        io(n);
-        value = static_cast<V>(n);
-    } else
-        io(value);
-}
 } // namespace
-template <class Visit> bool Checkpoint::simulation(Visit &v, Player &p, Station &s) {
-    v(p.punch_, p.poolWading_, p.previousEyeBase_, s.feet_, s.beamFrom_, s.beamEnd_, s.marks_, s.shots_, s.flashHead_,
-      s.packHead_, s.sinceShot_, s.spin_, s.speed_, s.scald_, s.spare_, s.briefed_, s.placed_, s.messageLife_, s.recoil,
-      s.message, s.fade, s.dead, s.complete);
-    for (auto &e : s.garrison_.enemies_) {
-        e.fields(v);
-        if (e.mode >= Garrison::Mode::Count || !sequence(v, e.way, 16000, [&](Vec3 &at) { v(at); }))
-            return false;
-    }
-    for (auto &b : s.garrison_.projectiles_) {
-        b.fields(v);
-        if (b.owner >= Kind::Count)
-            return false;
-    }
-    for (auto &m : s.missiles_)
-        v(m.position, m.velocity, m.life, m.trail, m.grenade);
-    for (auto &b : s.packs_) {
-        v(b.at, b.kind, b.lies);
-        if (b.kind >= Kind::Count)
-            return false;
+
+// Saving and loading walk the same list, so the two cannot drift apart. The worker adds what only it knows.
+template <class Visit> bool Checkpoint::fields(Visit &visit, Player &p, Station &s) {
+    p.fields(visit);
+    s.status(visit);
+    visit(p.pitch_, p.punch_, p.previousEyeBase_, s.beamFrom_, s.beamEnd_, s.marks_, s.shots_, s.flashHead_,
+          s.sinceShot_, s.speed_, s.recoil, s.score.shots, s.score.items, s.score.wounds);
+    for (std::size_t room = 0; room < s.visited.size(); ++room) {
+        bool seen = s.visited[room];
+        visit(seen);
+        s.visited.set(room, seen);
     }
     for (auto &f : s.flashes_)
-        v(f.at, f.rgb, f.life, f.span);
-    if (!sequence(v, s.detonations_, 2048, [&](Vec3 &at) { v(at); }) ||
-        !sequence(v, s.trodden_, enemyCount, [&](Vec3 &at) { v(at); }))
-        return false;
-    if (!sequence(v, s.props_.items_, 4000, [&](auto &item) {
-            auto &b = item.body;
-            v(item.y, item.fall, item.health, item.fuse, item.gone, b.p.x, b.p.z, b.v.x, b.v.z, b.angle, b.w,
-              b.sleepTimer, b.sleeping);
-        }))
-        return false;
-    if (!sequence(v, s.props_.shards, 4000, [&](auto &shard) { v(shard.first, shard.second); }))
-        return false;
-    auto &cache = s.props_.world_.warm_;
-    using Entry = std::pair<std::uint64_t, physics::ContactWorld::Warm>;
-    std::vector<Entry> contacts(cache.begin(), cache.end());
-    std::ranges::sort(contacts, {}, &Entry::first);
-    if (!sequence(v, contacts, 20000, [&](Entry &entry) {
-            auto &[id, w] = entry;
-            v(id, w.normal.x, w.normal.z);
-            for (auto &impulse : w.impulses)
-                v(impulse.x, impulse.z);
-        }))
-        return false;
-    cache.clear();
-    cache.insert(contacts.begin(), contacts.end());
+        visit(f.at, f.rgb, f.life, f.span);
     auto &e = s.effects_;
-    v(e.stainHead_, e.dropHead_, e.steps_, e.tread_, e.stride_, e.treadFluid_, e.puffHead_, e.sparkHead_, e.chunkHead_,
-      e.seed_);
+    visit(e.stainHead_, e.dropHead_, e.steps_, e.tread_, e.stride_, e.treadFluid_, e.puffHead_, e.sparkHead_,
+          e.chunkHead_, e.seed_);
     for (auto &d : e.stains_)
-        v(d.point, d.normal, d.prop, d.size, d.print, d.collider, d.surfaceOrigin, d.heading, d.fluid);
+        visit(d.point, d.normal, d.prop, d.size, d.print, d.collider, d.surfaceOrigin, d.heading, d.fluid);
     for (auto &d : e.drops_)
-        v(d.at, d.velocity, d.life, d.fluid);
+        visit(d.at, d.velocity, d.life, d.fluid);
     for (auto &d : e.sparks_)
-        v(d.at, d.velocity, d.life);
+        visit(d.at, d.velocity, d.life);
     for (auto &d : e.puffs_)
-        v(d.at, d.velocity, d.age, d.life, d.size, d.growth, d.from, d.to);
+        visit(d.at, d.velocity, d.age, d.life, d.size, d.growth, d.from, d.to);
     for (auto &d : e.chunks_)
-        v(d.at, d.velocity, d.life, d.turn, d.spin, d.frame);
-    const auto known = [](const auto &spill) { return spill.fluid < WoundFluid::Count; };
-    return e.treadFluid_ < WoundFluid::Count && std::ranges::all_of(e.stains_, known) &&
-           std::ranges::all_of(e.drops_, known);
+        visit(d.at, d.velocity, d.life, d.turn, d.spin, d.frame);
+    return sequence(visit, s.message, 200, [&](char &letter) { visit(letter); });
 }
 
-struct Checkpoint::Snapshot {
-    unsigned seed = campaignSeed;
-    Difficulty skill = difficulty;
-    Player player;
-    Station station;
-    WorldImage world;
-
-    Snapshot(const Player &p, const Station &s) : player(p), station(s) {
-        world.capture(*s.props_.scene_);
-        station.props_.scene_ = nullptr;
-    }
-};
+// Whether a game can be like this. A file can hold anything.
+bool Checkpoint::plausible(const Station &s) {
+    const Loadout &kit = s.loadout;
+    for (std::size_t i = 0; i < supplies.size(); ++i)
+        if (kit.ammo[i] < 0 || kit.ammo[i] > supplies[i].most)
+            return false;
+    return kit.owned[static_cast<std::size_t>(Weapon::Axe)] && kit.owned[static_cast<std::size_t>(kit.weapon)] &&
+           kit.health > 0 && kit.health <= kMaxHealth && kit.armour >= 0 && kit.armour <= kArmourSuit &&
+           (kit.keys >> kLevels) == 0 && (s.brokenLights_ >> kLevels) == 0 && s.elapsed >= 0 && s.protection >= 0 &&
+           s.protection <= 30 && s.pumpSeconds >= 0 && s.pumpSeconds <= Station::pumpCycle && s.pourProgress >= 0 &&
+           s.pourProgress <= 1;
+}
 
 struct Checkpoint::Writer {
     std::mutex mutex;
     std::condition_variable changed;
-    std::unique_ptr<Snapshot> current, queued;
+    std::optional<rattle::Bytes> current, queued;
     std::optional<bool> result;
     bool stopping{};
     std::thread thread;
@@ -312,22 +209,18 @@ struct Checkpoint::Writer {
             changed.wait(lock, [&] { return current || stopping; });
             if (!current)
                 return;
-            auto &snapshot = *current;
+            const auto &game = *current;
             lock.unlock();
             bool ok = false;
             try {
-                ok = slot.writeSnapshot(snapshot);
+                ok = slot.write(game);
             } catch (const std::exception &) {
-                // Surface encoding and disk failures through the normal save warning.
+                // Surface failures through the normal save warning.
             }
             lock.lock();
             result = ok;
-            auto completed = std::move(current);
-            current = std::move(queued);
-            lock.unlock();
+            current = std::exchange(queued, std::nullopt);
             changed.notify_all();
-            completed.reset();
-            lock.lock();
         }
     }) {}
 
@@ -362,10 +255,21 @@ Checkpoint::~Checkpoint() {
         CloseHandle(lock_);
 }
 
-bool Checkpoint::requestSave(const Player &p, const Station &s) {
-    if (s.match || !writable() || !s.props_.scene_)
+bool Checkpoint::requestSave(Player &p, Station &s, const Scene &scene) {
+    if (s.match || !writable() || !s.game_)
         return false;
-    auto snapshot = std::make_unique<Snapshot>(p, s);
+    rattle::Writer game;
+    game(campaignSeed, difficulty);
+    if (!fields(game, p, s) || !WorldImage(scene).fields(game) || !game.finite)
+        return false;
+    rattle::Writer request(rattle::Request::Save);
+    request(s.game_->id(), scene.twin->id());
+    const auto reply = rattle::exchange(request.bytes);
+    try {
+        game.bytes.append_range(rattle::Reader::reply(reply).rest());
+    } catch (const std::runtime_error &) {
+        return false; // a simulation that has blown up must not replace a good save
+    }
     if (!writer_) {
         try {
             writer_ = std::make_unique<Writer>(*this);
@@ -375,8 +279,7 @@ bool Checkpoint::requestSave(const Player &p, const Station &s) {
     }
     {
         std::lock_guard lock(writer_->mutex);
-        auto &target = writer_->current ? writer_->queued : writer_->current;
-        target.swap(snapshot);
+        (writer_->current ? writer_->queued : writer_->current) = std::move(game.bytes);
     }
     writer_->changed.notify_one();
     return true;
@@ -397,35 +300,11 @@ bool Checkpoint::finishSaves() {
     return std::exchange(writer_->result, std::nullopt).value_or(true);
 }
 
-bool Checkpoint::save(Player &p, Station &s) {
-    return requestSave(p, s) && finishSaves();
-}
+bool Checkpoint::save(Player &p, Station &s, const Scene &scene) { return requestSave(p, s, scene) && finishSaves(); }
 
-bool Checkpoint::writeSnapshot(Snapshot &snapshot) {
-    std::ostringstream values;
-    values.imbue(std::locale::classic());
-    values << std::setprecision(std::numeric_limits<double>::max_digits10);
-    bool finite = true;
-    const auto put = [&](const auto &v) {
-        if constexpr (std::is_floating_point_v<std::remove_cvref_t<decltype(v)>>) {
-            finite &= std::isfinite(v);
-            // A velocity that has decayed into the subnormal range is rest; not every runtime reads such text back.
-            values << (std::fpclassify(v) == FP_SUBNORMAL ? 0 : v) << ' ';
-        } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(v)>, std::string>)
-            values << std::quoted(v) << ' ';
-        else
-            values << v << ' ';
-    };
-    const auto write = [&](auto &...v) { (component(put, v), ...); };
-    write(snapshot.seed, snapshot.skill);
-    fields(write, snapshot.player, snapshot.station);
-    if (!simulation(write, snapshot.player, snapshot.station) || !snapshot.world.fields(write))
-        return false;
-    // "nan" and "inf" do not load: a simulation that has blown up must not replace a good save.
-    if (!finite)
-        return false;
-    const auto data = std::move(values).str();
-    const std::string bytes = std::format("{} {} {}\n{}", kSignature, kVersion, checksum(data), data);
+bool Checkpoint::write(const rattle::Bytes &game) {
+    std::string bytes = std::format("{} {} {}\n", kSignature, kVersion, checksum(game));
+    bytes.append(game.begin(), game.end());
     auto tmp = suffix(file_, L".tmp"), backup = suffix(file_, L".bak");
     HANDLE out = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (out == INVALID_HANDLE_VALUE)
@@ -451,61 +330,48 @@ bool Checkpoint::writeSnapshot(Snapshot &snapshot) {
 
 bool Checkpoint::restore(const fs::path &file, Player &player, Station &station, Scene &scene) {
     std::error_code ec;
-    auto size = fs::file_size(file, ec);
+    const auto size = fs::file_size(file, ec);
     if (ec || !size || size > kMaxSaveBytes)
         return false;
     std::ifstream in(file, std::ios::binary);
-    std::string bytes(size, '\0');
-    if (!in.read(bytes.data(), std::streamsize(size)))
+    rattle::Bytes bytes(size);
+    if (!in.read(reinterpret_cast<char *>(bytes.data()), std::streamsize(size)))
         return false;
-    auto split = bytes.find('\n');
-    if (split == bytes.npos)
+    const auto end = std::ranges::find(bytes, std::uint8_t{'\n'});
+    if (end == bytes.end())
         return false;
-    const std::string payload = bytes.substr(split + 1);
-    if (std::string_view{bytes}.substr(0, split) != std::format("{} {} {}", kSignature, kVersion, checksum(payload)))
+    const std::span game(end + 1, bytes.end());
+    if (std::string(bytes.begin(), end) != std::format("{} {} {}", kSignature, kVersion, checksum(game)))
         return false;
-    std::istringstream values(payload);
-    values.imbue(std::locale::classic());
     // Everything is read and checked on copies: a rejected file leaves the running game untouched.
     Player p;
     Station s;
-    bool valid = true;
-    auto scalar = [&](auto &v) {
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(v)>, std::string>)
-            values >> std::quoted(v);
-        else
-            values >> v;
-        if constexpr (std::is_floating_point_v<std::remove_reference_t<decltype(v)>>)
-            valid &= std::isfinite(v) && std::abs(v) < 1.e9;
-    };
-    auto read = [&](auto &...v) { (component(scalar, v), ...); };
-    unsigned savedSeed = 0;
-    Difficulty savedSkill = Difficulty::Normal;
     WorldImage image;
-    read(savedSeed, savedSkill);
-    if (savedSkill > Difficulty::Hell)
-        return false;
-    fields(read, p, s);
-    if (!simulation(read, p, s) || !image.fields(read) || !values || !valid)
-        return false;
-    values >> std::ws;
-    if (!values.eof())
-        return false;
-    if (p.ladderDirection_ < -1 || p.ladderDirection_ > 1 || s.loadout.weapon >= Weapon::Count ||
-        !s.loadout.owned[static_cast<std::size_t>(s.loadout.weapon)] || s.loadout.armour < 0 ||
-        s.loadout.armour > kArmourSuit || (s.loadout.keys >> kLevels) != 0 || (s.brokenLights_ >> kLevels) != 0 ||
-        s.elapsed < 0 || s.pumpSeconds < 0 || s.pumpSeconds > Station::pumpCycle || s.pourProgress < 0 ||
-        s.pourProgress > 1 ||
-        !s.loadout.owned[static_cast<std::size_t>(Weapon::Axe)] || s.loadout.health <= 0 ||
-        s.loadout.health > kMaxHealth || s.protection < 0 || s.protection > 30 ||
-        std::ranges::any_of(s.phase_, [](float phase) { return phase < 0 || phase > 1; }))
-        return false;
-    for (std::size_t i = 0; i < supplies.size(); ++i)
-        if (s.loadout.ammo[i] < 0 || s.loadout.ammo[i] > supplies[i].most)
+    rattle::Reader from(game);
+    unsigned savedSeed{};
+    Difficulty savedSkill{};
+    try {
+        from(savedSeed, savedSkill);
+        if (!fields(from, p, s) || !image.fields(from) || !plausible(s))
             return false;
+    } catch (const std::runtime_error &) {
+        return false;
+    }
     const auto apply = [&] {
-        return (scene.pods.size() >= Scene::kMaxPods || (s.openPods_ >> scene.pods.size()) == 0) &&
-               s.garrison_.plausible() && s.props_.items_.size() == scene.props.size() && image.apply(scene);
+        if (scene.pods.size() < Scene::kMaxPods && (s.openPods_ >> scene.pods.size()) != 0)
+            return false;
+        const unsigned id = rattle::Ticket::next();
+        rattle::Writer request(rattle::Request::Load);
+        request(id, scene.twin->id());
+        request.bytes.append_range(from.rest());
+        const auto reply = rattle::exchange(request.bytes);
+        try {
+            rattle::Reader::reply(reply).finish();
+        } catch (const std::runtime_error &) {
+            return false;
+        }
+        s.game_ = std::make_unique<rattle::Ticket>(id);
+        return image.apply(scene);
     };
     if (savedSeed == campaignSeed && savedSkill == difficulty) {
         if (!apply())
@@ -513,15 +379,12 @@ bool Checkpoint::restore(const fs::path &file, Player &player, Station &station,
     } else {
         if (!rebuild_)
             return false;
-        // A well-formed file can still reference objects absent from its regenerated map.
-        // Keep the live simulation resumable if this slot and its backup both fail.
+        // A well-formed file can still belong to another version of its campaign.
+        // Keep the live game resumable if this slot and its backup both fail.
         const auto oldSeed = campaignSeed;
         const auto oldSkill = difficulty;
-        WorldImage previous;
-        previous.capture(scene);
+        const WorldImage previous(scene);
         const auto oldFlashes = scene.flashes;
-        const float oldDepth = scene.pump.depth;
-        const float oldPour = scene.casting.depth;
         const float oldMachineTime = scene.machineTime;
         bool applied = false;
         try {
@@ -534,37 +397,18 @@ bool Checkpoint::restore(const fs::path &file, Player &player, Station &station,
             rebuild_(oldSeed, oldSkill, player.position());
             if (!previous.apply(scene))
                 throw std::logic_error("Could not reconstruct the active campaign");
+            station.show(scene);
             scene.flashes = oldFlashes;
             scene.machineTime = oldMachineTime;
-            scene.setPumpDepth(oldDepth);
-            scene.setPour(oldPour);
             return false;
         }
     }
-    auto saved = std::exchange(s.props_.items_, {});
-    s.props_.prepare(scene);
-    for (std::size_t i = 0; i < saved.size(); ++i) {
-        auto &item = saved[i];
-        auto body = s.props_.items_[i].body;
-        body.p = item.body.p;
-        body.v = item.body.v;
-        body.w = item.body.w;
-        body.angle = item.body.angle;
-        body.sleepTimer = item.body.sleepTimer;
-        body.sleeping = item.body.sleeping;
-        item.body = body;
-    }
-    s.props_.items_ = std::move(saved);
-    scene.flashes.clear();
-    scene.brokenLights = s.brokenLights_;
-    scene.openPods = s.openPods_;
-    scene.cableAngle = 0;
-    scene.machineTime = s.elapsed;
-    scene.setPumpDepth(s.pumpDepth());
-    scene.setPour(s.pourProgress);
-    ++scene.revision;
     station = std::move(s);
     player = p;
+    station.show(scene);
+    scene.flashes.clear();
+    scene.cableAngle = 0;
+    scene.machineTime = station.elapsed;
     return true;
 }
 

@@ -103,6 +103,7 @@ if errorlevel 1 exit /b 1
     <ClCompile Include="src\app\Benchmark.cpp" />
     <ClCompile Include="src\ui\GameHud.cpp" />
     <ClCompile Include="src\app\GameFeedback.cpp" />
+    <ClCompile Include="src\app\CameraMotion.cpp" />
     <ClCompile Include="src\app\Controls.cpp" />
     <ClCompile Include="src\ui\Localization.cpp" />
     <ClCompile Include="src\app\Menu.cpp" />
@@ -115,9 +116,9 @@ if errorlevel 1 exit /b 1
     <ClCompile Include="src\assets\SceneryModels.cpp" />
     <ClCompile Include="src\assets\Skin.cpp" />
     <ClCompile Include="src\assets\WallPanels.cpp" />
+    <ClCompile Include="src\audio\Reverb.cpp" />
     <ClCompile Include="src\audio\SceneryAudio.cpp" />
     <ClCompile Include="src\audio\Sound.cpp" />
-    <ClCompile Include="src\game\ai\Garrison.cpp" />
     <ClCompile Include="src\game\Blood.cpp" />
     <ClCompile Include="src\game\modes\Rewards.cpp" />
     <ClCompile Include="src\game\modes\FieldMissions.cpp" />
@@ -129,7 +130,6 @@ if errorlevel 1 exit /b 1
     <ClCompile Include="src\game\Deathmatch.cpp" />
     <ClCompile Include="src\game\Effects.cpp" />
     <ClCompile Include="src\game\Player.cpp" />
-    <ClCompile Include="src\game\Props.cpp" />
     <ClCompile Include="src\game\Station.cpp" />
     <ClCompile Include="src\game\WaterInteraction.cpp" />
     <ClCompile Include="src\levels\BuildLevel.cpp" />
@@ -137,7 +137,6 @@ if errorlevel 1 exit /b 1
     <ClCompile Include="src\levels\Level.cpp" />
     <ClCompile Include="src\levels\ScenePlan.cpp" />
     <ClCompile Include="src\main.cpp" />
-    <ClCompile Include="src\physics\ContactWorld.cpp" />
     <ClCompile Include="src\platform\RattleLink.cpp" />
     <ClCompile Include="src\platform\windows\RattleWorker.cpp" />
     <ClCompile Include="src\platform\windows\Window.cpp" />
@@ -154,7 +153,6 @@ if errorlevel 1 exit /b 1
     <ClCompile Include="src\world\Machinery.cpp" />
     <ClCompile Include="src\world\Scene.cpp" />
     <ClCompile Include="src\world\SceneryMotion.cpp" />
-    <ClCompile Include="src\world\Twin.cpp" />
     <ClCompile Include="tests\CampaignCheck.cpp" />
     <ClCompile Include="third_party\stb_vorbis.c">
       <CompileAs>CompileAsC</CompileAs>
@@ -172,6 +170,7 @@ if errorlevel 1 exit /b 1
     <ClInclude Include="src\app\Benchmark.h" />
     <ClInclude Include="src\ui\GameHud.h" />
     <ClInclude Include="src\app\GameFeedback.h" />
+    <ClInclude Include="src\app\CameraMotion.h" />
     <ClInclude Include="src\app\Controls.h" />
     <ClInclude Include="src\ui\Phrases.inc" />
     <ClInclude Include="src\ui\Localization.h" />
@@ -185,22 +184,23 @@ if errorlevel 1 exit /b 1
     <ClInclude Include="src\assets\SceneryModels.h" />
     <ClInclude Include="src\assets\Skin.h" />
     <ClInclude Include="src\assets\WallPanels.h" />
+    <ClInclude Include="src\audio\Reverb.h" />
     <ClInclude Include="src\audio\SceneryAudio.h" />
     <ClInclude Include="src\audio\Sound.h" />
     <ClInclude Include="src\core\Camera.h" />
     <ClInclude Include="src\core\Parallel.h" />
     <ClInclude Include="src\core\Vec3.h" />
-    <ClInclude Include="src\game\ai\Garrison.h" />
     <ClInclude Include="src\assets\AssetCache.h" />
     <ClInclude Include="src\storage\SaveSlots.h" />
+    <ClInclude Include="src\game\Breeds.h" />
     <ClInclude Include="src\game\Challenge.h" />
+    <ClInclude Include="src\game\Combat.h" />
     <ClInclude Include="src\game\Deathmatch.h" />
     <ClInclude Include="src\game\Effects.h" />
     <ClInclude Include="src\game\Wound.h" />
     <ClInclude Include="src\game\Items.h" />
     <ClInclude Include="src\game\Loadout.h" />
     <ClInclude Include="src\game\Player.h" />
-    <ClInclude Include="src\game\Props.h" />
     <ClInclude Include="src\game\Simulation.h" />
     <ClInclude Include="src\game\Station.h" />
     <ClInclude Include="src\game\WaterInteraction.h" />
@@ -213,8 +213,6 @@ if errorlevel 1 exit /b 1
     <ClInclude Include="src\levels\Population.h" />
     <ClInclude Include="src\levels\ScenePlan.h" />
     <ClInclude Include="src\levels\Terminal.h" />
-    <ClInclude Include="src\physics\ContactBody.h" />
-    <ClInclude Include="src\physics\ContactWorld.h" />
     <ClInclude Include="src\platform\Input.h" />
     <ClInclude Include="src\platform\RattleLink.h" />
     <ClInclude Include="src\platform\windows\RattleWorker.h" />
@@ -231,7 +229,6 @@ if errorlevel 1 exit /b 1
     <ClInclude Include="src\world\Builder.h" />
     <ClInclude Include="src\world\Scene.h" />
     <ClInclude Include="src\world\SceneryMotion.h" />
-    <ClInclude Include="src\world\Twin.h" />
     <ClInclude Include="tests\CampaignCheck.h" />
     <ClInclude Include="shaders\lettering.h" />
     <ClInclude Include="shaders\shared.h" />
@@ -243,12 +240,16 @@ if errorlevel 1 exit /b 1
     <None Include="shaders\hit.glsl" />
     <None Include="shaders\surfaces.glsl" />
     <None Include="shaders\hud.glsl" />
+    <None Include="shaders\glow.glsl" />
+    <None Include="shaders\noise.glsl" />
     <None Include="shaders\raygen.rgen" />
     <None Include="shaders\closesthit.rchit" />
     <None Include="shaders\miss.rmiss" />
     <None Include="shaders\shadow.rmiss" />
     <None Include="shaders\bvh.comp" />
     <None Include="shaders\water.comp" />
+    <None Include="shaders\light.comp" />
+    <None Include="shaders\glow.comp" />
     <None Include="shaders\display.comp" />
     <None Include="compile_shaders.bat" />
     <None Include="README.md" />

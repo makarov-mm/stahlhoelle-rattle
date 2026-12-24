@@ -479,6 +479,23 @@ vec3 industrialProfile(uint m,vec2 uv,bool horizontal) {
     float grain=noise3(vec3(uv*32.,25.));
     return vec3(.55+.35*stripe+.10*grain,stripe,0.);
 }
+// ---- Water that has seeped in and stands on the floor ----
+// How much of it there is, by level: none in orbit, in the ice or over the lava.
+const float seepage[9]=float[](.75,.85,0.,0.,0.,0.,1.,0.,.6);
+// How low the floor lies at a place, about 0 .. 1.3.
+float hollow(vec2 at) {return noise3(vec3(at*.23,31.))+.32*noise3(vec3(at*.61,13.));}
+// Covers a hit with water to the share `pool`: a dark floor from above, a mirror from the side.
+void flood(inout HitPayload h,vec3 p,vec3 d,float pool) {
+    if(pool<=0.)return;
+    float t=frame.effects.x*.55;
+    vec2 ripple=.012*(vec2(noise3(vec3(p.xz*5.3,t)),noise3(vec3(p.zx*5.3,t+7.)))-.5);
+    vec3 still=normalize(mix(h.normal,normalize(vec3(ripple.x,1.,ripple.y)),pool));
+    if(dot(still,d)<0.)h.normal=still;
+    h.albedo*=1.-.36*pool;
+    // More than clear water returns, for the oil on it. The tracer takes its own share off at a steep look.
+    float slant=1.-clamp(-dot(d,h.normal),0.,1.),share=.15+.85*pow(slant,4.);
+    h.reflectivity=mix(h.reflectivity,min(.97,share/(.36+.64*pow(slant,2.6))),pool);
+}
 // Gives a hit on one of these materials its colour, relief and shine. The relief tilts the normal against the
 // slope of the height, taken over a step that grows with the distance so that far walls do not sparkle.
 void dress(inout HitPayload h,vec3 p,vec3 d) {
@@ -509,12 +526,19 @@ void dress(inout HitPayload h,vec3 p,vec3 d) {
             h.reflectivity*=mix(.85,1.25,here.y)*(1.-.72*here.z);
         }
         if(n.y>.85 && h.normal.y>.85 && (h.material==kSteel || h.material==kDeck || h.material==kCeramic || h.material==kBasinTile)) {
-            float damp=smoothstep(.58,.82,noise3(vec3(p.xz*.23,31.))+.32*noise3(vec3(p.xz*.61,13.)));
+            float low=hollow(p.xz),damp=smoothstep(.58,.82,low);
             float baseScale=(h.material==kCeramic || h.material==kBasinTile)?.72:.58;
             h.reflectivity=mix(h.reflectivity*baseScale,max(h.reflectivity*1.35,.26),damp);
             vec3 flatUp=vec3(0.,sign(h.normal.y),0.);
             vec3 smoothed=normalize(mix(h.normal,flatUp,.76*damp));
             if(dot(smoothed,d)<0.)h.normal=smoothed;
+            float wet=seepage[clamp(int(hud.portal.y),0,8)];
+            if(wet>0. && h.normal.y>0.) {
+                // The damp darkens the floor, and where that is lowest the water covers it, with a ragged edge.
+                h.albedo*=1.-.2*damp;
+                float edge=1.24-.32*wet;
+                if(low>.7)flood(h,p,d,smoothstep(edge,edge+.04,low+.10*noise3(vec3(p.xz*2.3,5.))+.05*noise3(vec3(p.xz*9.,8.))));
+            }
         }
         return;
     }
@@ -537,7 +561,7 @@ void dress(inout HitPayload h,vec3 p,vec3 d) {
 
     float height=here.x,tone=here.y,joint=here.z;
     vec3 c=h.albedo;
-    float shine=.02,glow=0.;
+    float shine=.02,glow=0.,pool=0.;
     if(h.material==kBrick) {
         c=mix(c*(.5+.8*tone),vec3(.33,.31,.28),joint)*(.8+.3*noise3(vec3(uv*.7,3.)));
         c=mix(c,vec3(.05,.045,.04),.5*smoothstep(.55,.9,noise3(vec3(uv.x*.6,uv.y*.25,21.)))); // soot runs down
@@ -551,6 +575,14 @@ void dress(inout HitPayload h,vec3 p,vec3 d) {
     } else if(h.material==kCobble) {
         c*=(.5+.75*tone)*mix(1.,.22,joint);
         shine=.03+.05*height*(1.-joint); // worn tops
+        float wet=n.y>.85 && h.normal.y>0.?seepage[clamp(int(hud.portal.y),0,8)]:0.;
+        if(wet>0.) {
+            // Water fills the joints first, and only the highest stones stand out of a puddle.
+            float low=wet*smoothstep(.45,1.05,hollow(p.xz));
+            pool=smoothstep(-.10,.02,1.15*low-.18-height);
+            c*=1.-.35*smoothstep(.1,.5,low);
+            shine+=.10*smoothstep(.1,.6,low);
+        }
     } else if(h.material==kSandstone) {
         c*=(.72+.45*tone)*mix(1.,.45,joint)*(.8+.3*noise3(vec3(uv*.4,23.)));
     } else if(h.material==kMarble) {
@@ -586,6 +618,7 @@ void dress(inout HitPayload h,vec3 p,vec3 d) {
     h.albedo=c*(.55+.45*smoothstep(0.,.5,height));
     h.reflectivity=shine*(n.y>.85?(h.material==kIce?.74:h.material==kMarble?.72:.45):1.);
     h.glow=glow;
+    flood(h,p,d,pool);
 }
 // How tight the highlight of a material is.
 float shininess(uint m){return m==kMarble||m==kIce?140.:m==kSnow?90.:m==kFlesh?55.:m==kBasalt?28.:m==kWood?70.:m==kCobble?48.:m==kRust?22.:m==kBrick||m==kPlaster||m==kSandstone||m==kMossy?9.:36.;}

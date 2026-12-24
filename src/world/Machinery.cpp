@@ -20,12 +20,21 @@ Placement Scene::SpikeRotor::pose(float time) const {
 
 Vec3 Scene::SpikeRotor::lamp(const Placement &p) const { return p.origin + p.toWorld({1.60f, .26f, 0}); }
 
-bool Scene::SpikeRotor::touches(Vec3 feet, float time) const {
-    if (feet.y > hub.y + .22f || feet.y + 1.6f < hub.y - .22f)
-        return false;
-    const auto local = pose(time).toLocal(feet - hub);
-    const float x = std::abs(local.x), z = std::abs(local.z);
-    return std::min(x, z) <= .44f && std::max(x, z) < 2.73f;
+void Scene::raiseDoor(std::size_t door, float height) {
+    Box &panel = collision[doorColliders[door]];
+    panel.lo.y = doors[door].base + height;
+    panel.hi.y = panel.lo.y + doorHeight;
+}
+
+void Scene::moveLift(Lift &lift, float up, float along) {
+    constexpr float halfWidth = 1.4f, thickness = .2f;
+    lift.offset = up;
+    lift.shift = along;
+    Box &platform = collision[lift.collider];
+    platform.lo.x = lift.startX + along - halfWidth;
+    platform.hi.x = lift.startX + along + halfWidth;
+    platform.lo.y = lift.base + up;
+    platform.hi.y = platform.lo.y + thickness;
 }
 
 void Scene::setPour(float amount) {

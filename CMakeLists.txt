@@ -48,7 +48,7 @@ set_source_files_properties(third_party/stb_vorbis.c PROPERTIES COMPILE_OPTIONS 
 
 file(GLOB shader_headers CONFIGURE_DEPENDS shaders/*.h shaders/*.glsl)
 set(shader_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders")
-foreach(stage IN ITEMS raygen.rgen closesthit.rchit miss.rmiss shadow.rmiss bvh.comp water.comp display.comp)
+foreach(stage IN ITEMS raygen.rgen closesthit.rchit miss.rmiss shadow.rmiss bvh.comp water.comp light.comp glow.comp display.comp)
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}")
     set(spv "${shader_dir}/${stage}.spv")
     # Hardware ray tracing needs SPIR-V 1.4 (Vulkan 1.2); the compute tracer runs on any Vulkan 1.1 GPU.

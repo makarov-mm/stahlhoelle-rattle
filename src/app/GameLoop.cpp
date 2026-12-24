@@ -21,9 +21,10 @@ StepResult GameLoop::advance(GameSession &session, Scene &scene, Movement move, 
 
     for (stepClock += dt; stepClock >= kPhysicsStep; stepClock -= kPhysicsStep) {
         move.jump = std::exchange(jumping, false);
-        station.tick(scene, player.position(), kPhysicsStep);
+        const Vec3 feet = player.position();
+        station.tick(scene, player, move, kPhysicsStep);
         run.update(station, kPhysicsStep);
-        run.environment(station, scene, player.position(), kPhysicsStep);
+        run.environment(station, scene, feet, kPhysicsStep);
 
         if (run.finished || run.rewardReady()) {
             stepClock = 0;
@@ -39,9 +40,6 @@ StepResult GameLoop::advance(GameSession &session, Scene &scene, Movement move, 
             stepClock = 0;
             return StepResult::MatchOver;
         }
-
-        if (!station.dead)
-            player.move(scene, move, kPhysicsStep);
     }
 
     return StepResult::Playing;

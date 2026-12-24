@@ -7,6 +7,8 @@ layout(set=0,binding=kBindingWaves,std430) readonly buffer Waves {vec2 cells[];}
 layout(set=0,binding=kBindingLamps,std430) readonly buffer Lamps {Lamp lamps[];};
 layout(std430,set=0,binding=kBindingHud) readonly buffer HudStatus {HudPacket hud;};
 layout(push_constant) uniform Inputs {FrameConstants frame;};
+layout(set=0,binding=kBindingLight,rgba16f) uniform writeonly image2DArray light;
+#include "noise.glsl"
 const float eps=.002;
 const vec3 mist=vec3(.021,.031,.035);
 uint pcgHash(uint v) {
@@ -96,12 +98,18 @@ float diskVisibility(vec3 origin,vec3 delta,vec3 tangent,vec3 bitangent) {
     }
     return area*.125;
 }
-vec3 lampResponse(vec3 delta,vec3 n,vec3 inDir,vec3 color,float gloss,float power) {
+// A microfacet highlight over a diffuse body. Seen at a glancing angle it draws out towards the lamp, as on any worn
+// floor. `power` is the tightness of the highlight, and `size` the angular radius of the lamp.
+vec3 lampResponse(vec3 delta,vec3 n,vec3 inDir,vec3 color,float gloss,float power,float size) {
     float d2=max(dot(delta,delta),eps*eps);
-    vec3 l=delta*inversesqrt(d2);
-    float ndl=max(0.,dot(n,l));
-    // A tighter highlight is brighter, so that a material reflects as much light whatever its polish.
-    vec3 spec=vec3(gloss*.1*(power+2.)*pow(max(dot(n,normalize(l-inDir)),0.),power));
+    vec3 l=delta*inversesqrt(d2),half_=normalize(l-inDir);
+    float ndl=max(0.,dot(n,l)),ndv=max(.05,-dot(n,inDir)),ndh=max(0.,dot(n,half_));
+    float sharp=sqrt(2./(power*(1.+50.*gloss*gloss)+2.)),a=min(1.,sharp+.3*size),a2=a*a,k=.5*a;
+    float lobe=ndh*ndh*(a2-1.)+1.,f0=.015+.42*gloss;
+    float spec=min(a2/(lobe*lobe),90.)*.25/((ndl*(1.-k)+k)*(ndv*(1.-k)+k))*(sharp/a);
+    spec*=f0+(1.-f0)*min(1.,8.*gloss)*pow(1.-clamp(dot(l,half_),0.,1.),5.);
+    // A polished surface mirrors the lamp itself, so there is less left for the highlight to stand for.
+    spec*=1.-.75*smoothstep(.08,.26,gloss);
     return (color+spec)*(ndl/(1.5+d2));
 }
 // ---- The skins of characters: a microfacet highlight over a diffuse body ----
@@ -128,7 +136,16 @@ vec3 mirrorShare(HitPayload h,vec3 inDir) {
     return fresnel(mix(vec3(.042),h.albedo,f.y),-dot(inDir,h.normal))*(smoothstep(.40,.12,f.x)*f.z);
 }
 Lamp lampAt(int i,int end){if(i<end)return lamps[i];return hud.flashes[i-end];}
-vec3 illuminate(HitPayload h,vec3 p,vec3 inDir,vec3 color,inout uint rng,bool soft) {
+// A flash is gone before light gathered over several frames could follow it.
+bool passing(Lamp lamp,int i,int end){return i>=end && lamp.gate.y==0u;}
+// What a surface returns of light that comes from all around.
+vec3 returned(HitPayload h,vec3 color) {
+    if(h.finish==0u)return color;
+    Finish made=finishOf(h,color);
+    return made.body*made.open;
+}
+// `gathered`: the light from all around is traced for this surface and added later, except that of flashes.
+vec3 illuminate(HitPayload h,vec3 p,vec3 inDir,vec3 color,inout uint rng,bool soft,bool gathered) {
     vec3 n=h.normal;
     bool fine=h.finish!=0u;
     Finish made; vec3 mirrored=vec3(0),sheen=vec3(0),around=vec3(0); float tight=1.;
@@ -145,13 +162,13 @@ vec3 illuminate(HitPayload h,vec3 p,vec3 inDir,vec3 color,inout uint rng,bool so
         vec3 delta=lamp.position.xyz-p;
         float d2=max(.35,dot(delta,delta)), ndl=max(0.,dot(n,delta)*inversesqrt(d2));
         vec3 irradiance=lampEnergy(lamp)*(ndl/(2.+d2));
-        fill+=irradiance;
+        if(!gathered || passing(lamp,i,end))fill+=irradiance;
         if(fine) {
             // The floor and the walls throw light back at a figure from all sides, and every lamp of the room shows
             // in the polish of armour, not only the three that light it.
-            vec3 near=lampEnergy(lamp)/(2.+d2);
-            around+=near;
-            sheen+=near*pow(.5+.5*dot(mirrored,delta)*inversesqrt(max(dot(delta,delta),1e-6)),tight);
+            vec3 passed=lampEnergy(lamp)/(2.+d2);
+            around+=passed;
+            sheen+=passed*pow(.5+.5*dot(mirrored,delta)*inversesqrt(max(dot(delta,delta),1e-6)),tight);
         }
         float s=luminance(lamp.energy.rgb)*(ndl/(2.+d2));
         if(lamp.gate.x!=0u)s*=smoothstep(0.,1.,hud.transmission[lamp.gate.x-1u]);
@@ -162,11 +179,11 @@ vec3 illuminate(HitPayload h,vec3 p,vec3 inDir,vec3 color,inout uint rng,bool so
     }
     // Secondary fill must not wash out the shadows of bright, partially hidden lamps.
     vec3 bounce=fill/(1.+.38*fill);
-    vec3 lit=color*(vec3(.040,.047,.058)*(1.+.34*n.y)+.086*bounce);
+    vec3 lit=color*((gathered?vec3(0.):vec3(.040,.047,.058)*(1.+.34*n.y))+.086*bounce);
     if(fine) {
-        vec3 returned=around/(1.+.38*around);
-        lit=made.body*(vec3(.058,.067,.080)*(1.+.34*n.y)+.10*bounce+.15*returned*(1.-.3*n.y))*made.open;
-        vec3 room=vec3(.070,.082,.098)*(1.+.5*mirrored.y)+.16*returned*(1.-.3*mirrored.y)+.42*sheen/(1.+.42*sheen)*mix(.55,1.,made.rough);
+        vec3 near=around/(1.+.38*around);
+        lit=made.body*((gathered?vec3(0.):vec3(.058,.067,.080)*(1.+.34*n.y)+.15*near*(1.-.3*n.y))+.10*bounce)*made.open;
+        vec3 room=vec3(.070,.082,.098)*(1.+.5*mirrored.y)+.16*near*(1.-.3*mirrored.y)+.42*sheen/(1.+.42*sheen)*mix(.55,1.,made.rough);
         lit+=room*fresnel(made.f0,.35*made.rough-dot(inDir,n))*(made.open*made.open);
     }
     for(int i=0;i<4;i++) {
@@ -189,13 +206,110 @@ vec3 illuminate(HitPayload h,vec3 p,vec3 inDir,vec3 color,inout uint rng,bool so
                 visibility=diskVisibility(origin,delta,t*lamp.position.w,b*lamp.position.w);
             }
         } else visibility=seesLamp(origin,delta)?1.:0.;
+        if(i==3 && h.motionTag==1u)visibility*=.3; // its own flash would burn out the weapon that made it
         lit+=visibility*lamp.energy.rgb*(fine?facetResponse(made,delta,n,inDir,lamp.position.w/max(length(delta),.2))*mix(1.,made.open,.4)
-                                             :lampResponse(delta,n,inDir,color,h.reflectivity,shininess(h.material)));
+                                             :lampResponse(delta,n,inDir,color,h.reflectivity,shininess(h.material),
+                                                           lamp.position.w/max(length(delta),.2)));
     }
     if(p.y<kWaterY && abs(p.x)<kPoolHalfX && abs(p.z)<kPoolHalfZ)
         lit+=color*vec3(.06,.48,.33)*(.11+1.7*caustics(p.xz+p.y*.45));
     if(h.material==kBasinTile)lit+=color*vec3(.12,.68,.54)*(.22+2.4*caustics(p.xz));
     return lit;
+}
+// ---- Bounced light and lit haze: a ray or two per pixel, which light.comp smooths ----
+// Number `dimension` of a pixel, 0..1: far from those of its neighbours and from those of the frames before.
+float even(ivec2 pixel,int dimension) {
+    const float turn[5]=float[](.75487767,.56984029,.61803399,.61803399,.75487767);
+    ivec2 at=(pixel+ivec2(23,41)*dimension)&63;
+    uint word=blueNoise[(at.y*64+at.x)>>2];
+    return fract((float((word>>(8*(at.x&3)))&255u)+.5)/256.+float(frame.counters.y&1023u)*turn[dimension]);
+}
+// Draws one of the steady lamps by its share of the light, with a single random number for all of them.
+struct Draw {float pick,total; vec3 colour; int lamp;};
+bool drawn(inout Draw draw,vec3 light,int i) {
+    float s=luminance(light);
+    if(s<=0.)return false;
+    draw.total+=s;
+    float share=s/draw.total;
+    if(draw.pick>=share) {draw.pick=(draw.pick-share)/max(1.-share,1e-5);return false;}
+    draw.pick/=share;
+    draw.colour=light/s;
+    draw.lamp=i;
+    return true;
+}
+bool shutOff(Lamp lamp) {return lamp.gate.x!=0u && hud.transmission[lamp.gate.x-1u]<=0.;}
+// The light that one ray into the hemisphere over a surface brings back, and the length of that ray.
+vec4 surroundings(vec3 p,vec3 n,ivec2 pixel) {
+    float phi=6.2831853*even(pixel,0),spread=even(pixel,1),r=sqrt(spread);
+    vec3 t,b; basis(n,t,b);
+    vec3 d=normalize(t*(r*cos(phi))+b*(r*sin(phi))+n*sqrt(max(0.,1.-spread)));
+    HitPayload h=traceSurface(p+n*(2.*eps),d,5u); // neither glass and water nor the player's own body
+    if(h.t<0.)return vec4(2.*mist,30.);
+    vec3 at=p+d*h.t;
+    if(emissive(h.material))return vec4(min(emission(h,at,d),vec3(3.5)),h.t);
+    if(h.material==kTerminal)return vec4(.05,.12,.09,h.t);
+    // The pattern of the surface hardly matters here, only its colour as a whole.
+    vec3 colour=h.finish!=0u || h.material==kPaint?h.albedo:h.material==kPanel?vec3(.31,.34,.33):
+                h.material==kMirror?vec3(.30):h.material==kHazard?.5*h.albedo:.8*h.albedo;
+    vec3 fill=vec3(0),to=vec3(0);
+    Draw draw=Draw(even(pixel,2),0.,vec3(0),-1);
+    int end=int(frame.counters.w);
+    for(int i=int(frame.effects.y);i<end+int(hud.counts.z);i++) {
+        Lamp lamp=lampAt(i,end);
+        if(passing(lamp,i,end) || shutOff(lamp))continue;
+        vec3 delta=lamp.position.xyz-at;
+        float d2=dot(delta,delta),facing=dot(h.normal,delta);
+        if(facing<=0.)continue;
+        vec3 light=lampEnergy(lamp)*(facing*inversesqrt(max(d2,1e-6))/(1.5+d2));
+        fill+=light;
+        if(drawn(draw,light,i))to=delta;
+    }
+    // Further bounces are only estimated, as light.comp does not follow them.
+    vec3 lit=vec3(.040,.047,.058)*(1.+.34*h.normal.y)+.086*fill/(1.+.38*fill);
+    if(draw.lamp>=0 && seesLamp(at+h.normal*(2.*eps),to))lit+=draw.colour*draw.total;
+    // The air of the base adds a cool shimmer wherever there is room for it.
+    return vec4(min(colour*(lit+2.4*h.glow),vec3(3.5))+vec3(.019,.026,.038)*smoothstep(0.,3.,h.t),h.t);
+}
+// How much of the light a metre of air throws about, by level: thin in orbit, thick over the lava.
+const float airDensity[9]=float[](.0020,.0027,.0020,.0014,.0010,.0023,.0025,.0021,.0022);
+// The light that the haze scatters into the ray before its first surface, and how far away on average. Unshadowed it
+// follows from the lamps in closed form; a shadow ray from a point where a lamp counts tells how much of it is real.
+// A lamp lights the haze about it and hardly the rest of the room, or a big hall would look like milk: beyond some
+// metres that light falls off with the fourth power of the distance.
+vec4 litHaze(vec3 o,vec3 d,float far,ivec2 pixel) {
+    const float around=18.; // square metres
+    vec3 sum=vec3(0),to=vec3(0);
+    float along=0.,reach=1.,excess=1.; vec2 span=vec2(0);
+    far=min(far,70.);
+    Draw draw=Draw(even(pixel,3),0.,vec3(0),-1);
+    int end=int(frame.counters.w);
+    for(int i=int(frame.effects.y);i<end+int(hud.counts.z);i++) {
+        Lamp lamp=lampAt(i,end);
+        if(shutOff(lamp))continue;
+        vec3 delta=lamp.position.xyz-o;
+        float nearest=dot(delta,d),off=max(0.,dot(delta,delta)-nearest*nearest),beyond=max(-nearest,nearest-far);
+        if(off+beyond*max(beyond,0.)>484.)continue; // too far from the ray to show
+        float h=sqrt(off+1.5),w=sqrt(off+around);
+        vec2 ends=vec2(-nearest,far-nearest),angles=atan(ends/h),wide=atan(ends/w);
+        float plain=(angles.y-angles.x)/h,column=max(1e-6,(plain-(wide.y-wide.x)/w)*around/(around-1.5));
+        vec3 light=lampEnergy(lamp)*column;
+        if(passing(lamp,i,end)) {sum+=light;continue;}
+        if(drawn(draw,light,i)) {to=lamp.position.xyz;along=nearest;reach=h;span=angles;excess=plain/column;}
+    }
+    float t=min(far,6.);
+    if(draw.lamp>=0) {
+        t=clamp(along+reach*tan(mix(span.x,span.y,even(pixel,4))),0.,far);
+        vec3 at=o+d*t,delta=to-at;
+        if(seesLamp(at,delta)) {
+            // Haze scatters light forwards most of all, and drifts.
+            float forward=1.12-.70*dot(d,delta)*inversesqrt(max(dot(delta,delta),1e-4));
+            float drift=.55+.9*noise3(at*.42+frame.effects.x*vec3(.07,-.03,.05));
+            excess*=around/(around+dot(delta,delta));
+            sum+=draw.colour*(draw.total*excess*drift*.88*exp(-.012*t)/(forward*sqrt(forward)));
+        }
+    }
+    sum*=airDensity[clamp(int(hud.portal.y),0,8)];
+    return vec4(sum/(1.+.9*luminance(sum)),t); // a torch at arm's length is not to hide the room
 }
 vec3 extinction(vec3 tint,float distance) {return exp(-(vec3(.035)+(1.-tint)*.92)*distance);}
 float fresnelGlass(vec3 d,vec3 n){return .043+.957*pow(1.-clamp(dot(-d,n),0.,1.),5.);}
@@ -211,9 +325,12 @@ vec3 waterGlint(vec3 p,vec3 reflected) {
     }
     return glint;
 }
+// The first surface when the light thrown on it by its surroundings is traced: what share of that light reaches the
+// eye, and the sample.
+struct Gathered {bool wanted; vec3 share; vec4 light;};
 // One shared loop for primary, reflected and transmitted rays keeps the water and
 // glass paths from expanding into nested copies of the lighting shader on the GPU.
-vec3 realtime(vec3 o,vec3 d,HitPayload h,inout uint rng) {
+vec3 realtime(vec3 o,vec3 d,HitPayload h,inout uint rng,ivec2 pixel,inout Gathered around) {
     vec3 sum=vec3(0),weight=vec3(1);
     vec3 reflectionOrigin=vec3(0),reflectionDir=vec3(0),reflectionWeight=vec3(0);
     bool hasReflection=false,wet=false;
@@ -230,7 +347,7 @@ vec3 realtime(vec3 o,vec3 d,HitPayload h,inout uint rng) {
                 weight*=1.-gas.a;
             }
             if(h.t<0.){sum+=weight*mist;break;}
-            vec3 p=o+h.t*d+h.lift;
+            vec3 p=o+h.t*d+h.lift,smooth_=h.normal;
             dress(h,p-h.materialOffset,d);
             vec3 n=h.normal;
             if(wet) {
@@ -268,12 +385,17 @@ vec3 realtime(vec3 o,vec3 d,HitPayload h,inout uint rng) {
                     if(water)wet=entering;
                 }
             } else if(h.material==kMirror) {
-                sum+=weight*illuminate(h,p,d,vec3(.16)*h.glow,rng,false);
+                sum+=weight*illuminate(h,p,d,vec3(.16)*h.glow,rng,false,false);
                 weight*=h.albedo;o=p+n*eps;d=reflect(d,n);
             } else {
-                vec3 mirror=branch==0 && depth==0 && h.t<44.?mirrorShare(h,d):vec3(0.);
+                bool first=branch==0 && depth==0,gathered=first && around.wanted;
+                vec3 mirror=first && h.t<44.?mirrorShare(h,d):vec3(0.);
                 vec3 surface=finish(h,p-h.materialOffset);
-                sum+=weight*(1.-mirror)*(illuminate(h,p,d,surface,rng,branch==0 && depth==0)+surface*h.glow*2.4);
+                sum+=weight*(1.-mirror)*(illuminate(h,p,d,surface,rng,first,gathered)+surface*h.glow*2.4);
+                if(gathered) {
+                    around.share=weight*(1.-mirror)*returned(h,surface);
+                    around.light=surroundings(p,smooth_,pixel); // relief would only add noise
+                }
                 if(max(mirror.r,max(mirror.g,mirror.b))<.012)break;
                 weight*=mirror;o=p+n*eps;d=reflect(d,n);
             }
@@ -306,7 +428,7 @@ vec3 pathTrace(vec3 o,vec3 d,HitPayload h,inout uint rng) {
             o=p+d*(2.*eps);
         } else if(emissive(h.material)){sum+=weight*emission(h,p,d);break;}
         else if(h.material==kGlass || h.material==kMirror) {
-            if(h.material==kMirror){sum+=weight*illuminate(h,p,d,vec3(.16)*h.glow,rng,false);d=reflect(d,n);weight*=h.albedo;}
+            if(h.material==kMirror){sum+=weight*illuminate(h,p,d,vec3(.16)*h.glow,rng,false,false);d=reflect(d,n);weight*=h.albedo;}
             else {
                 if(h.frontFace==0u)weight*=extinction(h.albedo,h.t);
                 vec3 tr=refract(d,n,h.frontFace!=0u?1./kGlassIor:kGlassIor);
@@ -323,7 +445,7 @@ vec3 pathTrace(vec3 o,vec3 d,HitPayload h,inout uint rng) {
             o=p+(topWater?vec3(0,submerged?-eps:eps,0):eps*d);
         } else {
             vec3 albedo=finish(h,p-h.materialOffset);
-            sum+=weight*(1.-h.reflectivity)*(illuminate(h,p,d,albedo,rng,true)+albedo*h.glow*2.4);
+            sum+=weight*(1.-h.reflectivity)*(illuminate(h,p,d,albedo,rng,true,false)+albedo*h.glow*2.4);
             if(++diffuseHits>=4)break;
             if(h.finish!=0u) {
                 Finish m=finishOf(h,albedo);
@@ -450,13 +572,27 @@ void renderPixel(ivec2 pixel, ivec2 extent) {
         }
     }
     imageStore(guide,pixel,geometry);
-    vec3 color=pt?pathTrace(o,d,first,rng):realtime(o,d,first,rng);
-    if(pt && first.t>0.)color=fog(color,first.t);
-    color+=scattering(o,d,first.t<0.?120.:first.t);
     float visibleT=first.t<0.?120.:first.t;
+    Gathered around=Gathered(false,vec3(0),vec4(0));
+    // Stills with a lens gather the samples of light.comp in the picture itself, as path tracing does. As long as the
+    // camera moves there is nothing to gather, and an estimate without noise looks better.
+    around.wanted=!pt && (frame.state.x&8192u)!=0u && (!dof || frame.counters.x>3u);
+    bool smoothed=around.wanted && !dof;
+    vec3 color=pt?pathTrace(o,d,first,rng):realtime(o,d,first,rng,pixel,around);
+    if(pt && first.t>0.)color=fog(color,first.t);
+    if(pt || around.wanted) {
+        vec4 haze=litHaze(o,d,visibleT,pixel);
+        if(smoothed) {
+            float clear=1.-gas.a;
+            imageStore(light,ivec3(pixel,int(kLightRaw)),around.light);
+            imageStore(light,ivec3(pixel,int(kLightShare)),vec4(around.share*clear,0.));
+            imageStore(light,ivec3(pixel,int(kHazeRaw)),vec4(haze.rgb*clear,haze.w));
+        } else color+=around.share*around.light.rgb+haze.rgb;
+    } else color+=scattering(o,d,visibleT);
     if(hud.shaft.w>0.)color+=vec3(.09,.145,.20)*hud.shaft.w*shaftDensity(o,d,visibleT);
     color=gas.rgb+(1.-gas.a)*color;
-    uint history=pt?min(frame.counters.x,8191u):(dof?min(frame.counters.x,63u):(taa?0u:min(frame.counters.x,4u)));
+    uint history=pt?min(frame.counters.x,8191u):(dof?min(frame.counters.x,around.wanted?1023u:63u):
+                 (taa || smoothed?0u:min(frame.counters.x,4u)));
     if(history>0u) color=mix(imageLoad(accumulation,pixel).rgb,color,1./float(history+1u));
     imageStore(accumulation,pixel,vec4(color,1));
 }

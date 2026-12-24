@@ -1,10 +1,10 @@
 """Check the Rattle worker without the game.
 
 CAMPAIGNS_DIGEST covers the campaigns for SEEDS, SCENES_DIGEST a built level of some of them, FIGHTS_DIGEST what
-the enemies do in two of these levels, and MATCHES_DIGEST two matches against bots. They come from builds that
-were compared with the C++ code that the worker has replaced. Since then, a long search for a way takes several
-ticks, and nobody gets stuck on stairs any longer. Change them only on purpose: the same seed then gives another
-campaign, or the enemies and bots act in another way.
+the enemies do in two of these levels, RUNS_DIGEST how a player gets from the entrance to the portal of two more,
+and MATCHES_DIGEST two matches against bots. They come from builds that were compared with the C++ code that the
+worker has replaced. Change them only on purpose: the same seed then gives another campaign, or the same game goes
+on in another way.
 """
 import collections
 import hashlib
@@ -19,15 +19,17 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 BINARY = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "bin/Release/stahl_plan"
-PROTOCOL = 11  # as in RattleLink.h
+PROTOCOL = 13  # as in RattleLink.h
 SEEDS = range(200)
 CAMPAIGNS_DIGEST = "590fa57e5a52b4e8d39c0ce39456801769f38207d95df76dd185f1667ec52633"
-SCENES_DIGEST = "09765e75f8387628b85c68a0ee94ba020e1905def5c9f925b05133b567e58c8e"
+SCENES_DIGEST = "d2352a637b9bf6e645de67b9516a8b5a7211cd504b6ac0ef7f58bcfff5e91ce3"
 FIGHTS = (0, 2), (2, 4)  # the seed and the level
-FIGHTS_DIGEST = "3d9899f52c1251ea5ab0c8a9e9ebe497d085844f76c7ea4dc8e6eb8b7506fef2"
-LEVELS, KEYCARD, FISH, RESERVOIR, STOREY = 9, 14, 12, 6, 10.4
+FIGHTS_DIGEST = "04bec6dc70cc1ed9fb328d53c1577b13ba9b7de095121e1e23648bc48e3d9036"
+RUNS = (3, 2), (4, 7)
+RUNS_DIGEST = "9de426d9f99d673c6a731573791b56a2ab0acd93ba001b878fc1f1ff04d72b17"
+LEVELS, KEYCARD, SCRAG, FISH, RESERVOIR, STOREY = 9, 14, 9, 12, 6, 10.4
 MATCHES = (0, RESERVOIR, False), (1, 2, True)  # the seed, the level, and whether the fallen turn into mutants
-MATCHES_DIGEST = "6eae10a07b84f24a907ef72b1ffb2817c3a8e845bef86bc8084048a8e51522b4"
+MATCHES_DIGEST = "506cffc29a1d6be85664221a4f84c49860cc836b6ad4daa708cd725da91c9f9b"
 REFUSED = b"\1\0\0\0"
 
 # What the game sends with each order: the feet and the yaw of each arrival. Then there are, for each kind of
@@ -45,9 +47,9 @@ BREEDS = ((7, 16, 8, 10, 4, 14, 80, .38, 1.75), (9, 8, 12, 8, 6, 9, 25, .36, .95
           (8, 10, 8, 10, 5, 9, 165, .35, 1.05), (8, 10, 8, 10, 5, 9, 195, .43, .84))
 
 # The number of words of each kind of part, without the text at its end, and some of the kinds.
-PARTS = (2, 7, 1, 8, 8, 8, 7, 7, 10, 14, 11, 14, 15, 19, 9, 9, 8, 7, 9, 16, 7, 4, 6, 4, 5, 5, 12, 7, 4, 2, 22, 25)
-SOLIDS, BLOCKS, TEXTS, ROOM, POD, DOOR, PUMP = {4, 5}, {6, 7}, {14, 15, 16}, 0, 26, 29, 31
-VISIBLE = {1, 2, 3, *range(8, 18)}  # what is left out until a level is loaded
+PARTS = (2, 7, 1, 8, 8, 7, 10, 14, 11, 14, 15, 19, 9, 9, 8, 7, 9, 16, 7, 4, 6, 4, 5, 12, 7, 4, 2, 22, 19)
+SOLID, BLOCK, TEXTS, ROOM, LIFT, POD, DOOR, PUMP = 4, 5, {12, 13, 14}, 0, 21, 23, 26, 28
+VISIBLE = {1, 2, 3, *range(6, 16)}  # what is left out until a level is loaded
 
 
 def request(seed):
@@ -151,7 +153,7 @@ def forget(place):
 
 
 def survey(place):
-    return struct.pack("<3I", PROTOCOL, 7, place)
+    return struct.pack("<3I", PROTOCOL, 10, place)
 
 
 def way(place, start, goal, radius):
@@ -165,7 +167,7 @@ class Scene:
         assert data[:4] == bytes(4), data[4:].decode(errors="replace")
         self.data, self.at = data, 4
         parts = self.words(self.words(1)[0])
-        self.parts, self.obstacles, self.panels, self.pods = [], [], [], []
+        self.parts, self.obstacles, self.panels, self.lifts, self.pods = [], [], [], [], []
         at = room = 0
         while at < len(parts):
             kind = parts[at]
@@ -181,10 +183,12 @@ class Scene:
                 self.pods.append((room, *part[1:11]))
             elif kind == DOOR:
                 self.panels.append(len(self.obstacles))
-            elif kind in SOLIDS:
+            elif kind == LIFT:
+                self.lifts.append(len(self.obstacles))
+            elif kind == SOLID:
                 centre, size = as_vectors(part[2:])
                 self.obstacles.append([(single(c - s / 2), single(c + s / 2)) for c, s in zip(centre, size)])
-            elif kind in BLOCKS:
+            elif kind == BLOCK:
                 self.obstacles.append([tuple(sorted(pair)) for pair in zip(*as_vectors(part[1:]))])
         assert at == len(parts), "a part of the wrong length"
         self.decks = self.words(self.words(1)[0])
@@ -305,7 +309,7 @@ def check_routes(seed, level):
 
 def check_grid(grid, scene, rooms):
     """Survey some cells of a level's grid again, from the obstacles without the panels of the doors."""
-    boxes = furniture(scene)
+    boxes = furniture(scene, lifts=True)
     rng = random.Random(1)
     found = 0
     for cell in rng.sample(sorted(set(grid.cells)), 300) + rng.sample(range(grid.columns * grid.rows), 100):
@@ -400,40 +404,26 @@ def check_scene(campaign, seed):
     assert [item for item, *at in arena.pickups if tuple(at) == cache] == [11], "no rocket launcher in the race"
 
 
-# What can happen to the enemies.
-TICK, WOUND, REACT, BLAST, BREAK_OUT, CALL = range(1, 7)
-DYING, DEAD, TRAVERSE = 4, 5, 7
+# What can happen in a game, and the groups of what is drawn there.
+TICK, FIRE, CALL, HURT, START, SHOW, BLAST, HARM, HEAR, ARRANGE = range(1, 11)
+ENEMY, MUTANT, BODY, ITEM, PACK, THING, MISSILE, SHOT = range(8)
+WALK, ATTACK, DEATH = 1, 3, 5
+SHOTGUN, NAILGUN, ROCKETS = 1, 3, 6
+MESSAGE_KEY, MESSAGE_BREACH = 7, 9
 AROUND = (1.1, 0), (.8, .8), (0, 1.1), (-.8, .8), (-1.1, 0), (-.8, -.8), (0, -1.1), (.8, -.8)
 
-
-def unseen(count):
-    """The state of a level at the start: everybody is about to set out from his post, and nothing flies."""
-    enemy = struct.pack("<23I", *[0] * 7, 1, *[0] * 15)
-    return struct.pack("<2IfI", 0, 0, 1, count) + count * enemy + bytes(8 * 40)
-
-
-def event(kind, action, values, place, moved):
-    """The start of a request about something that happens on a level."""
-    data = struct.pack("<3I", PROTOCOL, kind, action)
-    data += b"".join(struct.pack("<I" if isinstance(value, int) else "<f", value) for value in values)
-    return data + struct.pack("<2I", place, len(moved)) + b"".join(struct.pack("<I6f", *box) for box in moved)
+# What both sides know about a game, and the number of its words of each kind.
+STATUS = ("health armour shells nails rockets cells axe shotgun super_shotgun nailgun super_nailgun grenades launcher "
+          "thunderbolt weapon keys protection elapsed fade dead complete pumping pouring message broken open_low "
+          "open_high here x y z").split()
+STATUS_FORM = "2f14I3f2I3f4I3f"
+WALKER_FORM = "8f3I4fIf"  # the feet, the yaw, the speeds, and what else his body knows
 
 
-def dispatch(level, action, *values, state=b"", place=1, moved=()):
-    """A request about the enemies of a level. Without a state, they are as in the last reply."""
-    return event(5, action, values, place, moved) + struct.pack("<I4fI", level, 1, 1, 1, 0, bool(state)) + state
-
-
-def raised(scene):
-    """The panels of the doors of a level when all of them are open."""
-    return [(panel, x0, y0 + 3.5, z0, x1, y1 + 3.5, z1)
-            for panel in scene.panels for (x0, x1), (y0, y1), (z0, z1) in [scene.obstacles[panel]]]
-
-
-def furniture(scene):
-    """The obstacles of a level without the panels."""
-    panels = set(scene.panels)
-    return [box for i, box in enumerate(scene.obstacles) if i not in panels]
+def furniture(scene, lifts=False):
+    """The obstacles of a level without the panels of the doors, and with the lifts only if they are asked for."""
+    moving = {*scene.panels} if lifts else {*scene.panels, *scene.lifts}
+    return [box for i, box in enumerate(scene.obstacles) if i not in moving]
 
 
 class Report:
@@ -457,28 +447,99 @@ class Report:
         assert self.at == len(self.data), "a reply of the wrong length"
 
 
-Enemy = collections.namedtuple("Enemy", "mode at placed health")
+Placement = collections.namedtuple("Placement", "shown picture room x y z ahead up side")
+Fighter = collections.namedtuple("Fighter", "x y z alive infected frags deaths")
 
 
-class Fight(Report):
-    """What has happened in a dispatch, and what the enemies are like after that."""
+class Turn(Report):
+    """What has come of a request about a game."""
 
-    def __init__(self, data, count):
+    def __init__(self, data):
         super().__init__(data)
-        self.answer, self.damage = self.take("If")
+        self.answer, = self.take("I")
+        self.status = dict(zip(STATUS, self.take(STATUS_FORM)))
+        self.all_enemies, self.fallen, self.standing, self.guards, self.fallen_anywhere, self.ready = self.take("6I")
+        self.boss = self.maybe("If")
+        self.damage, = self.take("f")
         self.maybe("3f")
-        self.heard, self.bursts, self.falls, self.wounds = map(self.all, ("I3f2I", "4f", "I3f", "3fI"))
-        self.noise, self.waves, self.boss, self.boss_health = self.take("f2If")
-        self.enemies = [self.enemy() for _ in range(count)]
-        self.shots = [self.take("8f2I") + self.maybe("3I12f") for _ in range(8)]
+        self.scalded, self.struck, self.felled, self.jolt, self.kills, self.items, self.refused = self.take("3If3I")
+        self.message, _, self.raised, self.stowed, self.started = self.take("5I")
+        self.takes, self.heard, self.steps, self.volleys, self.treads, self.effects = map(
+            self.all, ("I", "I3fI", "3fI", "I3f", "I3f", "I7f"))
+        self.drained, = self.take("f")
+        self.doors, self.rides, self.bodies = map(self.all, ("If", "2f", "I6f"))
+        self.told = self.at  # So far, it doesn't depend on what the game has been told before.
+        self.drawn = {it[:2]: Placement(*it[2:8], it[8:11], it[11:14], it[14:]) for it in self.all("5I12f")}
+        self.rest = self.data[self.at:]
+        self.walker = self.maybe(WALKER_FORM)
+        self.fighters = []
+        if self.take("I")[0]:
+            self.left, self.changing = self.take("2f")
+            self.fighters = [Fighter(*it) for it in self.all("3f2IiI")]
         self.end()
 
-    def enemy(self):
-        numbers = self.take("I4f5I6f2I4f")
-        fresh, points = self.take("2I")
-        self.take(f"{3 * points * fresh}f")  # the way ahead, if it is a new one
-        self.maybe("3I18f")
-        return Enemy(mode=numbers[0], at=numbers[1:4], placed=numbers[6], health=numbers[14])
+
+def play(session, place, fresh, whole, status, terms, event, form="", *values):
+    """A request about a game."""
+    head = struct.pack("<6I" + STATUS_FORM, PROTOCOL, 5, session, place, fresh, whole, *(status[k] for k in STATUS))
+    return head + struct.pack("<5f5I2fI" + form, *terms, event, *values)
+
+
+class Game:
+    """A game that the worker keeps. The test takes the part of the other side: it remembers what both of them know,
+    how everything is drawn, and where the player is."""
+
+    def __init__(self, worker, place, session, waves=False):
+        self.worker, self.place, self.session, self.fresh = worker, place, session, True
+        self.status = dict.fromkeys(STATUS, 0) | {"health": 100.0, "axe": 1}
+        self.terms = [1.0, 1.0, 1.0, 1.0, .7, 20, waves, 0, 0, 0, 0.0, 0.0]
+        self.drawn, self.bodies, self.doors, self.walker, self.turns = {}, {}, {}, None, []
+
+    def request(self, event, form="", *values, whole=False):
+        return play(self.session, self.place, self.fresh, whole, self.status, self.terms, event, form, *values)
+
+    def tell(self, event, form="", *values, whole=False):
+        turn = Turn(self.worker.ask(self.request(event, form, *values, whole=whole)))
+        self.fresh = False
+        self.status = dict(turn.status)
+        self.drawn |= turn.drawn
+        self.bodies |= {body[0]: body[1:] for body in turn.bodies}
+        self.doors |= dict(turn.doors)
+        self.walker = turn.walker or self.walker
+        self.turns.append(turn)
+        return turn
+
+    def tick(self, dt, *feet):
+        return self.tell(TICK, "4fI", dt, *feet, 0)
+
+    def arrive(self, *feet):
+        self.walker = (*feet, *[0.0] * 5, 1, 0, 0, *[0.0] * 4, 0, 0.0)
+
+    def step(self, dt, strafe, advance, jump=False):
+        """A tick with a step of the player, who looks north."""
+        return self.tell(TICK, f"4fI{WALKER_FORM}2f2I", dt, *self.walker[:3], 1, *self.walker, strafe, advance, jump, 0)
+
+    def equip(self, weapon=SHOTGUN):
+        self.status |= {"health": 100.0, "shells": 90, "nails": 190, "rockets": 40, "cells": 90, "weapon": weapon}
+        self.status |= dict.fromkeys(STATUS[STATUS.index("axe"):STATUS.index("weapon")], 1)
+
+    def fire(self, eye, target):
+        ahead = [b - a for a, b in zip(eye, target)]
+        size = math.hypot(*ahead) or 1
+        x, y, z = (part / size for part in ahead)
+        flat = math.hypot(x, z) or 1
+        side = -z / flat, 0, x / flat
+        return self.tell(FIRE, "12f", *eye, x, y, z, *side, -x * y, 1 - y * y, -z * y)
+
+    def blast(self, centre, radius, damage):
+        return self.tell(BLAST, "5f", *centre, radius, damage)
+
+    def check(self):
+        """What has been told bit by bit is the same as everything at once."""
+        turn = self.tell(SHOW, whole=True)
+        assert all(self.drawn[it] == turn.drawn[it] for it in turn.drawn), "something is drawn in another way"
+        assert len(self.drawn) == len(turn.drawn) and dict(turn.doors) == self.doors
+        assert {body[0]: body[1:] for body in turn.bodies}.items() >= self.bodies.items()
 
 
 def levels_of(rooms, places):
@@ -491,194 +552,279 @@ def levels_of(rooms, places):
 def troop(reply, scene, level):
     """The numbers of a level's enemies and their posts."""
     posts = [as_floats(patrol[:3]) for patrol in scene.patrols]
-    return zip(*((i, posts[i]) for i, home in enumerate(levels_of(reply.rooms, posts)) if home == level))
+    return {i: posts[i] for i, home in enumerate(levels_of(reply.rooms, posts)) if home == level}
 
 
-def fight(level, posts, pod):
-    """The requests of a battle. The player turns up beside one enemy after another, shoots at them and blows up
-    everybody around. Then he waits for what is in an incubator."""
-    requests = []
-    for k in range(0, len(posts), 10):
-        x, y, z = posts[k]
-        for t in range(64):
-            dx, dz = AROUND[t // 8]
-            requests.append(dispatch(level, TICK, x + dx, y, z + dz, 1 / 60))
-            if t % 12 == 5:
-                requests.append(dispatch(level, REACT, x + dx, y + 1.5, z + dz, -dx, -.6, -dz, 6.0))
-                requests.append(dispatch(level, WOUND, (k + t // 12) % len(posts), 45.0))
-        requests.append(dispatch(level, BLAST, x, y + .5, z, 40.0, 2000.0))
-    room, *numbers, mature = pod
-    centre, forward, landing = as_vectors(numbers)
-    requests.append(dispatch(level, BREAK_OUT, room, *centre, *forward, *landing, mature))
-    return requests + [dispatch(level, TICK, *(a + 6 * b for a, b in zip(landing, forward)), 1 / 60)] * 240
+def act_of(breed, picture):
+    """What an enemy does in a picture, or nothing if it is a mutant."""
+    for act, keys in enumerate(breed[:6]):
+        if picture < 3 * keys:
+            return act
+        picture -= 3 * keys
+    return None
 
 
-def check_bodies(boxes, enemies, posts, breeds):
+def check_bodies(game, boxes, posts, breeds):
     """Nobody walks into anything that is higher than a step."""
-    for enemy, post, breed in zip(enemies, posts, breeds):
-        if enemy.mode in (DYING, DEAD, TRAVERSE) or math.dist(enemy.at, post) < .1:
+    for number, post in posts.items():
+        it, breed = game.drawn[ENEMY, number], breeds[number]
+        x, y, z, half, height = *it[3:6], breed[7] - .001, breed[8]
+        if act_of(breed, it.picture) in (DEATH, None) or it.up[1] < .9 * math.hypot(*it.up):
             continue
-        (x, y, z), half, height = enemy.at, breed[7] - .001, breed[8]
+        if math.dist(it[3:6], post) < .1:
+            continue
         assert not any(low < y + height and top > y + .461 and x0 < x + half and x1 > x - half
                        and z0 < z + half and z1 > z - half
                        for (x0, x1), (low, top), (z0, z1) in boxes), "an enemy in the furniture"
 
 
 def check_fight(campaign, seed, level):
-    """Fight in a level, and then call up some waves there. Returns the replies."""
+    """The player turns up beside one enemy after another, shoots at them and blows up everybody around. Then he
+    waits for what is in an incubator, and at last some waves come up. Returns the replies."""
     reply = Reply(campaign)
-    scene = Scene(ask([order(seed, level)])[0])
-    mine, posts = troop(reply, scene, level)
-    count = len(posts)
-    breeds = [BREEDS[-1 if reply.spawns[i][8] else reply.spawns[i][0]] for i in mine]
-    pod = next(pod for pod in scene.pods if reply.rooms[pod[0]][6] == level and not pod[-1])
-    arrival = [float(value) for value in ARRIVALS[level][:3]]
+    with Worker() as worker:
+        scene = Scene(worker.ask(order(seed, level)))
+        posts = troop(reply, scene, level)
+        breeds = {i: BREEDS[-1 if reply.spawns[i][8] else reply.spawns[i][0]] for i in posts}
+        boxes = furniture(scene)
+        arrival = [float(value) for value in ARRIVALS[level][:3]]
 
-    start = {"state": unseen(count), "moved": raised(scene)}
-    bad = [dispatch(level, TICK, *arrival, .1), dispatch(level, TICK, *arrival, .1, state=unseen(count - 1)),
-           dispatch(level, TICK, *arrival, .1, state=unseen(count)[:-4]), dispatch(level, 7, **start),
-           dispatch(level, TICK, *arrival, .1, place=2, **start), dispatch(level, WOUND, count, 1.0, **start),
-           dispatch(level, CALL, *arrival, 0, 0, **start),
-           dispatch(level, TICK, *arrival, .1, state=unseen(count), moved=[(len(scene.obstacles), *[0] * 6)])]
-    battle = [dispatch(level, TICK, *arrival, 0.0, **start), *fight(level, posts, pod)]
-    waves = [[dispatch(level, CALL, *arrival, number, 0)] + [dispatch(level, TICK, *arrival, 1 / 60)] * 200
-             for number in (3, 5)]
-    _, *replies = ask([order(seed, level), *bad, *battle, *itertools.chain(*waves)])
-    for reply in replies[:len(bad)]:
-        assert reply[:4] == REFUSED, "accepted a malformed request"
-    replies = replies[len(bad):]
-    turns = [Fight(reply, count) for reply in replies]
+        game = Game(worker, 1, 100)
+        turn = game.tick(0.0, *arrival)
+        assert turn.all_enemies == turn.standing == len(posts) == len(turn.bodies)
+        for i, (x, y, z) in posts.items():
+            it, kind = game.drawn[ENEMY, i], reply.spawns[i][0]
+            assert it.shown and (it.x, it.z) == (x, z), "an enemy away from his post"
+            assert kind == FISH or 0 <= it.y - y < (.51 if kind == SCRAG else .001), "an enemy in the air"
+        room, *numbers, _ = next(pod for pod in scene.pods if reply.rooms[pod[0]][6] == level and not pod[-1])
+        centre, forward, landing = as_vectors(numbers)
+        turn = game.blast((centre[0], centre[1] + 1.85, centre[2]), .1, 100.0)
+        assert turn.message == MESSAGE_BREACH, "a closed incubator"
+        assert turn.status["open_low"] | turn.status["open_high"], "a closed incubator"
+        for _ in range(240):
+            game.status["health"] = 100.0
+            game.tick(1 / 60, *(a + 6 * b for a, b in zip(landing, forward)))
+        assert any(act_of(breeds[i], game.drawn[ENEMY, i].picture) is None for i in posts), "an empty incubator"
+        acts = set()
+        for k, i in enumerate(posts):
+            if k % 10:
+                continue
+            x, y, z = posts[i]
+            for t in range(64):
+                dx, dz = AROUND[t // 8]
+                game.equip((SHOTGUN, NAILGUN, ROCKETS)[t // 24])
+                game.tick(1 / 60, x + dx, y, z + dz)
+                if t % 12 == 5:
+                    others = [body for body in game.bodies.values() if body[4] > body[1]]
+                    aims = [[(a + b) / 2 for a, b in zip(body[:3], body[3:])] for body in others]
+                    game.fire((x + dx, y + 1.5, z + dz), min(aims, key=lambda aim: math.dist(aim, (x, y, z))))
+                if t % 16 == 0:
+                    check_bodies(game, boxes, posts, breeds)
+                acts |= {act_of(breeds[i], game.drawn[ENEMY, i].picture) for i in posts}
+            game.blast((x, y + .5, z), 40.0, 2000.0)
+        assert acts >= set(range(6)), f"only the acts {acts}"
+        turns = game.turns
+        assert sum(turn.damage for turn in turns) > 0 and any(turn.struck for turn in turns), "too easy a fight"
+        assert any(turn.steps for turn in turns) and any(turn.effects for turn in turns), "a silent fight"
+        assert sum(turn.kills for turn in turns) >= turns[-1].fallen_anywhere > len(posts) / 2
+        game.check()
+        replies = [turn.data for turn in turns]
 
-    for enemy, post, breed in zip(turns[0].enemies, posts, breeds):
-        assert enemy.placed and enemy.at == post and enemy.health == breed[6], "an enemy away from its post"
-    modes = {enemy.mode for turn in turns for enemy in turn.enemies}
-    assert modes == set(range(8)), f"only the modes {modes}"
-    assert sum(turn.damage for turn in turns) > 0 and any(turn.bursts for turn in turns), "too easy a fight"
-    boxes = furniture(scene)
-    for turn in turns[1:len(battle) - 241:25]:
-        check_bodies(boxes, turn.enemies, posts, breeds)
-
-    # The third wave has some more enemies, and the fifth one a boss.
-    for turn, boss in zip(turns[len(battle)::201], (False, True)):
-        called = [enemy.at for enemy in turn.enemies if enemy.placed]
-        assert len(called) == turn.answer == 8 and (turn.boss > 0) == boss, "a wave of the wrong size"
-        assert all(2.7 < math.dist(at, arrival) < 14.1 for at in called), "a wave in the wrong place"
-        assert all(math.dist(a, b) > 1.79 for a, b in itertools.combinations(called, 2)), "a crowd"
+        # The third wave has some more enemies, and the fifth one a boss.
+        for number in (3, 5):
+            game = Game(worker, 1, 100 + number, waves=True)
+            size = game.tell(CALL, "I3f2I", level, *arrival, number, 0).answer
+            turn = game.tick(0.0, *arrival)
+            called = [it[3:6] for (group, _), it in turn.drawn.items() if group == ENEMY and it.shown]
+            assert len(called) == turn.standing == size == 8, "a wave of the wrong size"
+            assert bool(turn.boss) == (number == 5), "a boss in the wrong wave"
+            assert all(2.7 < math.dist(at, arrival) < 14.1 for at in called), "a wave in the wrong place"
+            assert all(math.dist(a, b) > 1.79 for a, b in itertools.combinations(called, 2)), "a crowd"
+            for _ in range(200):
+                game.status["health"] = 100.0
+                assert game.tick(1 / 60, *arrival).standing <= 8
+            game.check()
+            replies += [turn.data for turn in game.turns]
     return replies
 
 
 def check_stairs(campaign, seed, level):
     """The guard of a stairwell sees the player and follows him to the next storey."""
     reply = Reply(campaign)
-    scene = Scene(ask([order(seed, level)])[0])
-    mine, posts = troop(reply, scene, level)
-    wells = [as_floats(room[1:5] + room[36:37]) for room in reply.rooms if room[38] and room[6] == level]
-    guard = next(k for k, (x, y, z) in enumerate(posts) if not reply.spawns[mine[k]][8] and any(
-        x0 <= x <= x1 and z0 <= z <= z1 and abs(y - base) < .1 for x0, x1, z0, z1, base in wells))
-    x, y, z = posts[guard]
-    start = dispatch(level, TICK, x + 1.1, y, z, 0.0, state=unseen(len(posts)), moved=raised(scene))
-    beside, above = (dispatch(level, TICK, x + dx, y + dy, z, 1 / 60) for dx, dy in ((1.1, 0), (0, STOREY)))
-    last = Fight(ask([order(seed, level), start, *[beside] * 30, *[above] * 1000])[-1], len(posts))
-    assert last.enemies[guard].at[1] > y + STOREY - .1, "a guard who can't climb stairs"
+    with Worker() as worker:
+        posts = troop(reply, Scene(worker.ask(order(seed, level))), level)
+        wells = [as_floats(room[1:5] + room[36:37]) for room in reply.rooms if room[38] and room[6] == level]
+        guard = next(i for i, (x, y, z) in posts.items() if not reply.spawns[i][8] and any(
+            x0 <= x <= x1 and z0 <= z <= z1 and abs(y - base) < .1 for x0, x1, z0, z1, base in wells))
+        x, y, z = posts[guard]
+        game = Game(worker, 1, 100)
+        for t in range(1030):
+            game.status["health"] = 100.0
+            game.tick(1 / 60, x + 1.1 * (t < 30), y + STOREY * (t >= 30), z)
+        assert game.drawn[ENEMY, guard].y > y + STOREY - .1, "a guard who can't climb stairs"
 
 
-# What can happen in a deathmatch, the groups of what is drawn there, and the player's number.
-START, STEP, HEAR, HARM, FALL, ARRANGE, ASK = range(1, 8)
-BOT, MUTANT = 0, 1
-PLAYER = 0
-PACE = 1 / 30
+class Run:
+    """Runs through a level, and has everybody shot who comes close."""
+
+    def __init__(self, game, scene):
+        self.game, self.scene = game, scene
+        self.near = collections.defaultdict(list)  # the obstacles in each square of 4 m
+        for box in furniture(scene):
+            across, _, along = [range(int((low - .3) // 4), int((high + .3) // 4) + 1) for low, high in box]
+            for square in itertools.product(across, along):
+                self.near[square].append(box)
+
+    def stands(self):
+        """The player isn't in anything, and there is something under his feet."""
+        x, y, z, *_, grounded = self.game.walker[:9]
+        boxes = self.near[x // 4, z // 4] + [tuple(zip(body[:3], body[3:])) for body in self.game.bodies.values()]
+        moving = [(panel, 0, self.game.doors.get(door, 0)) for door, panel in enumerate(self.scene.panels)]
+        moving += [(lift, along, up) for lift, (up, along) in zip(self.scene.lifts, self.game.turns[-1].rides)]
+        for number, along, up in moving:
+            across, height, depth = self.scene.obstacles[number]
+            boxes.append(([a + along for a in across], [a + up for a in height], depth))
+        around = [(up, max(x0 - x, x - x1, z0 - z, z - z1)) for (x0, x1), up, (z0, z1) in boxes]
+        assert not any(aside < .259 and low < y + 1.649 and top > y + .001 for (low, top), aside in around), \
+            "the player in a wall"
+        assert not grounded or any(aside < .261 and abs(top - y) < .001 for (_, top), aside in around), \
+            "the player in the air"
+
+    def clear(self):
+        """Blows up whoever is close, but not so close that it throws the player."""
+        here = self.game.walker[:3]
+        for body in list(self.game.bodies.values()):
+            middle = [(a + b) / 2 for a, b in zip(body[:3], body[3:])]
+            if body[4] > body[1] and 2.5 < math.dist(middle, here) < 14:
+                self.game.blast(middle, 1.5, 5000.0)
+
+    def to(self, goal):
+        game, last = self.game, 0
+        path = list(struct.iter_unpack("<3f", game.worker.ask(way(game.place, game.walker[:3], goal, .3))[8:]))
+        assert path, "found no way"
+        while path:
+            x, z = path[0][0] - game.walker[0], path[0][2] - game.walker[2]
+            distance = math.hypot(x, z)
+            if distance < .3:
+                path.pop(0)
+                last = 0
+                continue
+            last += 1
+            assert last < 600, "the player is stuck"
+            game.status |= {"health": 100.0, "protection": 9.0}
+            before = game.walker
+            game.step(1 / 120, x / distance, -z / distance, jump=last % 90 == 89)
+            assert math.dist(before[:3:2], game.walker[:3:2]) < 7.4 / 120 + (last < 60) * .1, "too long a step"
+            if len(game.turns) % 30 == 0:
+                self.stands()
+                self.clear()
 
 
-def bout(action, *values, place=1, moved=()):
-    """A request about a deathmatch."""
-    return event(6, action, values, place, moved)
+def check_run(campaign, seed, level):
+    """Finds the key of a level, defeats the guards and gets to the portal. In between, the game is saved, and goes on
+    in the same way after that. Returns the replies."""
+    reply = Reply(campaign)
+    with Worker() as worker:
+        scene = Scene(worker.ask(order(seed, level)))
+        game = Game(worker, 1, 100)
+        game.arrive(*map(float, ARRIVALS[level][:3]))
+        run = Run(game, scene)
+        assert game.tick(0.0, *game.walker[:3]).message, "no briefing"
+        start, _, _, lock, *goal = reply.levels[level]
+        goal = as_floats(goal)
+        run.to(as_vectors([it for it in scene.pickups if it[0] == KEYCARD][level][1:])[0])
+        assert game.status["keys"] == 1 << level, "no key"
+        assert MESSAGE_KEY in (turn.message for turn in game.turns) and not game.turns[-1].ready
+        game.check()
+        check_saves(worker, game)
+        run.to(goal)
+        for number in troop(reply, scene, level):
+            if reply.spawns[number][7] and game.turns[-1].guards:
+                body = game.bodies[number]
+                game.blast([(a + b) / 2 for a, b in zip(body[:3], body[3:])], .5, 5000.0)
+        assert game.turns[-1].guards == 0 and game.turns[-1].ready, "a sealed portal"
+        game.step(1 / 120, 0.0, 0.0)
+        assert game.status["complete"], "a portal that leads nowhere"
+        game.check()
+    return [turn.data for turn in game.turns]
 
 
-Fighter = collections.namedtuple("Fighter", "x y z alive infected frags deaths")
+def load(session, place, data):
+    return struct.pack("<4I", PROTOCOL, 7, session, place) + data
 
 
-class Turn(Report):
-    """What has happened in a match, and what can be seen of it after that."""
+def check_saves(worker, game):
+    """A saved game goes on like the one that it comes from. Whatever else a file holds, the worker survives it."""
+    saving = struct.pack("<4I", PROTOCOL, 6, game.session, game.place)
+    saved = worker.ask(saving)
+    assert saved[:4] == bytes(4)
+    data = saved[4:]
+    twin = Game(worker, game.place, 200)
+    assert worker.ask(load(200, game.place, data)) == bytes(4), "a saved game that can't be loaded"
+    twin.fresh, twin.status, twin.walker = False, dict(game.status), game.walker
+    for t in range(240):
+        turns = [it.step(1 / 120, math.sin(t / 9), math.cos(t / 7), jump=t % 50 == 0) for it in (game, twin)]
+        if t % 40 == 0:
+            x, y, z = game.walker[:3]
+            turns += [it.blast((x + 3, y + .5, z), 3.0, 60.0) for it in (game, twin)]
+        for a, b in zip(turns[::2], turns[1::2]):
+            assert a.data[:a.told] == b.data[:b.told] and a.rest == b.rest, "a saved game goes on in another way"
+    assert worker.ask(saving) == worker.ask(struct.pack("<4I", PROTOCOL, 6, 200, game.place))
+    rng = random.Random(1)
+    for session in range(300, 400):
+        words = list(struct.unpack(f"<{len(data) // 4}I", data))
+        for _ in range(3):
+            words[rng.randrange(len(words))] = rng.choice((0, 1, 2 ** 32 - 1, 0x7fc00000, rng.getrandbits(32)))
+        if worker.ask(load(session, game.place, struct.pack(f"<{len(words)}I", *words)))[:4] != REFUSED:
+            twin = Game(worker, game.place, session)
+            twin.fresh, twin.status, twin.walker = False, dict(game.status), game.walker
+            for event in ((TICK, "4fI", 1 / 60, *game.walker[:3], 0), (BLAST, "5f", *game.walker[:3], 9.0, 9.0)) * 2:
+                worker.ask(twin.request(*event))
+            assert worker.ask(forget(session)) == bytes(4)
+    for bad in (data[:-4], data + bytes(4), bytes(len(data)), b""):
+        assert worker.ask(load(400, game.place, bad))[:4] == REFUSED, "loaded a damaged file"
+    assert worker.ask(forget(200)) == bytes(4)
 
-    def __init__(self, data):
-        super().__init__(data)
-        self.damage, = self.take("f")
-        self.maybe("3f")
-        self.carrier, = self.take("I")
-        self.falls, self.steps, self.items, self.shots = map(self.all, ("2I", "I3f", "I", "2I9f"))
-        self.started = self.maybe("f")
-        self.kit = self.maybe("2f13I")
-        self.left, self.changing = self.take("2f")
-        self.fighters = [Fighter(*it) for it in self.all("3f2IiI")]
-        self.drawn = {it[:2]: it[2:] for it in self.all("5I12f")}
-        self.end()
 
-
-def aim(who, at):
-    """The way from the eyes of a fighter to the chest of another one."""
-    return at.x - who.x, at.y - who.y - .56, at.z - who.z
+PLAYER, PACE = 0, 1 / 30
 
 
 class Match:
-    """Takes the part of the game in a match. The player runs after the next enemy and shoots at him now and then.
-    Nothing but another fighter stops a shot."""
+    """The player runs after the next enemy and shoots at him now and then."""
 
-    def __init__(self, worker, scene, level, seed, infection):
-        self.worker, self.infection, self.turns = worker, infection, []
-        self.feet = [float(value) for value in ARRIVALS[level][:3]]
-        self.kit, self.dead, self.way = (100.0, 0.0, *[0] * 13), False, []
-        self.tell(START, level, seed, infection, 9, 4, 1, *self.feet, moved=raised(scene))
-
-    def tell(self, *what, **where):
-        turn = Turn(self.worker.ask(bout(*what, **where)))
-        self.turns.append(turn)
-        self.kit = turn.kit or self.kit
-        if turn.started:
-            self.feet, self.dead, self.way = turn.fighters[PLAYER][:3], False, []
-        return turn
-
-    def shoot(self, who, forward, damage):
-        """Tells everybody of a shot, and wounds the first one in its way."""
-        fighters = self.turns[-1].fighters
-        struck = []
-        for victim, it in enumerate(fighters):
-            line = aim(fighters[who], it)
-            ahead = sum(a * b for a, b in zip(line, forward))
-            if victim != who and it.alive and ahead > 0 and sum(a * a for a in line) - ahead * ahead < .16:
-                struck.append((ahead, victim))
-        self.tell(HEAR, who, *fighters[who][:3], 47.0)
-        if struck:
-            hurt = self.tell(HARM, min(struck)[1], who + 1, damage, 0).damage
-            self.kit = self.kit[0] - hurt, *self.kit[1:]
-            if self.kit[0] <= 0 and not self.dead:
-                self.dead = True
-                self.tell(FALL, who + 1)
+    def __init__(self, worker, level, seed, infection):
+        self.game, self.infection, self.way = Game(worker, 1, 100), infection, []
+        self.arrival = [float(value) for value in ARRIVALS[level][:3]]
+        self.game.tell(START, "6I3f", level, seed, infection, 9, 4, 1, *self.arrival)
+        self.game.arrive(*self.arrival)
 
     def hunt(self, number):
-        me, *others = self.turns[-1].fighters
+        """Which way he runs, and whether he shoots."""
+        game = self.game
+        me, *others = game.turns[-1].fighters
         enemies = [it for it in others if it.alive and not (self.infection and it.infected == me.infected)]
-        if self.dead or not enemies:
-            return
-        enemy = min(enemies, key=lambda it: math.dist(it[:3], me[:3]))
-        line = aim(me, enemy)
-        distance = math.hypot(*line)
-        if number % 20 == 0 and distance < 15:
-            self.shoot(PLAYER, [part / distance for part in line], 40.0)
+        if game.status["dead"] or not enemies:
+            return 0.0, 0.0
+        here = game.walker[:3]
+        enemy = min(enemies, key=lambda it: math.dist(it[:3], here))
+        if number % 20 == 0 and math.dist(enemy[:3], here) < 15:
+            game.status |= {"shells": 50}
+            game.fire((here[0], here[1] + 1.5, here[2]), (enemy.x, enemy.y + .94, enemy.z))
         if number % 30 == 0:
-            answer = self.worker.ask(way(1, self.feet, enemy[:3], .32))
-            self.way = list(struct.iter_unpack("<3f", answer[8:]))
-        while self.way and math.dist(self.way[0], self.feet) < 5 * PACE:
-            self.feet = self.way.pop(0)
-        if self.way:
-            part = 5 * PACE / math.dist(self.way[0], self.feet)
-            self.feet = [a + (b - a) * part for a, b in zip(self.feet, self.way[0])]
+            self.way = list(struct.iter_unpack("<3f", game.worker.ask(way(1, here, enemy[:3], .32))[8:]))
+        while self.way and math.dist(self.way[0][::2], here[::2]) < .4:
+            self.way.pop(0)
+        if not self.way:
+            return 0.0, 0.0
+        x, z = self.way[0][0] - here[0], self.way[0][2] - here[2]
+        return x / math.hypot(x, z), -z / math.hypot(x, z)
 
     def play(self, ticks):
         for number in range(ticks):
-            turn = self.tell(STEP, PACE, 0.0, *self.feet, 0.0, self.dead, *self.kit)
-            for who, _, *numbers in turn.shots:
-                self.shoot(who, numbers[3:6], 18.0)
-            self.hunt(number)
+            turn = self.game.step(PACE, *self.hunt(number))
+            if turn.started:
+                self.game.arrive(*(turn.status[axis] for axis in "xyz"))
+                self.way = []
 
 
 def check_steps(turns):
@@ -693,46 +839,28 @@ def check_steps(turns):
             elif number != PLAYER and a.alive:
                 pace = (6.7 if b.infected else 4.8) * PACE
                 assert math.hypot(a.x - b.x, a.z - b.z) < pace + .001 and abs(a.y - b.y) < .46, "too long a step"
-            for group in (BOT, MUTANT):
-                shown, _, _, *origin = after.drawn.get((group, number - 1), (0,) * 6)[:6]
-                there = b.alive and b.infected == group and math.dist(origin, b[:3]) < .061
-                assert there or not shown, "a ghost"
-
-
-def check_refusals(worker, scene, level, seed):
-    """A match with two bots goes on after each malformed request."""
-    here = [float(value) for value in ARRIVALS[level][:3]]
-    turn = STEP, PACE, 0.0, *here, 0.0, 0, 100.0, 0.0, *[0] * 13
-    assert worker.ask(bout(*turn))[:4] == REFUSED, "a match that nobody has started"
-    Turn(worker.ask(bout(START, level, seed, 0, 0, 1, 1, *here)))
-    for bad in (bout(0), bout(8), bout(*turn)[:-4], bout(*turn) + bytes(4), bout(*turn[:-1], 8), bout(*turn, place=2),
-                bout(START, LEVELS, seed, 0, 0, 1, 1, *here), bout(START, level, seed, 0, 30, 1, 1, *here),
-                bout(START, level, seed, 0, 0, 5, 1, *here), bout(START, level, seed, 0, 0, 1, 3, *here),
-                bout(HEAR, 3, *here, 9.0), bout(HARM, 3, 0, 1.0, 0), bout(HARM, 0, 4, 1.0, 0), bout(FALL, 4),
-                bout(ARRANGE, 3, *here, *[0.0] * 4), bout(ASK, moved=[(len(scene.obstacles), *[0.0] * 6)])):
-        assert worker.ask(bad)[:4] == REFUSED, "accepted a malformed request"
-        assert len(Turn(worker.ask(bout(*turn))).fighters) == 3, "a match with others"
+            for infected, group in enumerate((ENEMY, MUTANT)):
+                # Whoever falls or turns in a tick is only drawn like that in the next one.
+                it = after.drawn.get((group, number - 1))
+                there = (a.alive or b.alive) and infected in (a.infected, b.infected)
+                assert not it or not it.shown or there and math.dist(it[3:6], b[:3]) < .061, "a ghost"
 
 
 def check_match(seed, level, infection):
     """Play a match, and check what the bots do. Returns the replies."""
     with Worker() as worker:
         scene = Scene(worker.ask(order(seed, level, level)))
-        check_refusals(worker, scene, level, seed)
-        match = Match(worker, scene, level, seed, infection)
+        match = Match(worker, level, seed, infection)
         match.play(1800)
-        minds = worker.ask(bout(ASK))
-    turns = match.turns
+        minds = worker.ask(struct.pack("<3I", PROTOCOL, 11, 100))
+        assert minds[:4] == bytes(4) and worker.ask(struct.pack("<4I", PROTOCOL, 6, 100, 1))[:4] == REFUSED, "saved"
+        match.game.check()
+    turns = match.game.turns[:-1]
     check_steps(turns)
-    frags, deaths = [0] * 6, [0] * 6
-    for victim, shooter in (fall for turn in turns for fall in turn.falls):
-        deaths[victim] += 1
-        if shooter:
-            frags[shooter - 1] += 1
+    deaths = [sum(a.fighters[i].alive > b.fighters[i].alive for a, b in zip(turns, turns[1:])) for i in range(6)]
     last = turns[-1]
-    assert [(it.frags, it.deaths) for it in last.fighters] == list(zip(frags, deaths)), "wrong standings"
-    assert sum(frags) > 5 and len({shot[1] for turn in turns for shot in turn.shots}) > 1, "too lazy bots"
-    assert sum(turn.carrier > 0 for turn in turns) == infection, "a wrong number of carriers"
+    assert [it.deaths for it in last.fighters] == deaths and 5 < sum(it.frags for it in last.fighters) <= sum(deaths)
+    assert sum(len(turn.volleys) for turn in turns) > 20, "too lazy bots"
     if infection:
         assert last.left == 0 and all(it.infected for it in last.fighters), "an outbreak without an end"
     boxes = furniture(scene)
@@ -743,6 +871,42 @@ def check_match(seed, level, infection):
         assert not any(aside < 0 and low < y + 1.6 and top > y + .56 for aside, low, top in near), \
             "a bot in the furniture"
     return [turn.data for turn in turns] + [minds]
+
+
+def check_refusals():
+    """A game goes on after each malformed request. Returns how many there were."""
+    here = [float(value) for value in ARRIVALS[0][:3]]
+    with Worker() as worker:
+        Scene(worker.ask(order(0, 0)))
+        Scene(worker.ask(order(1, 0, place=2)))
+        game = Game(worker, 1, 100)
+        game.tick(1 / 60, *here)
+        turn = game.request(TICK, "4fI", 1 / 60, *here, 0)
+
+        def strange(**changes):
+            game.status |= changes
+            request = game.request(TICK, "4fI", 1 / 60, *here, 0)
+            game.status = dict(game.turns[-1].status)
+            return request
+
+        bad = [turn[:-4], turn + bytes(4), game.request(0), game.request(11),
+               game.request(TICK, "4fI", 1 / 60, *here, 1), game.request(TICK, "4fI", math.nan, *here, 0),
+               game.request(TICK, "4fI", 1 / 60, 0.0, math.inf, 0.0, 0),
+               strange(weapon=8), strange(shells=1000), strange(axe=2), strange(health=math.nan),
+               game.request(CALL, "I3f2I", LEVELS, *here, 1, 0), game.request(CALL, "I3f2I", 0, *here, 0, 0),
+               *(game.request(START, "6I3f", *rules, *here) for rules in (
+                   (LEVELS, 0, 0, 0, 1, 1), (0, 0, 0, 30, 1, 1), (0, 0, 0, 0, 5, 1), (0, 0, 0, 0, 1, 3))),
+               game.request(HARM, "2If", 0, 0, 1.0), game.request(HEAR, "I4f", 0, *here, 9.0),
+               game.request(ARRANGE, "I7f", 0, *here, *[0.0] * 4), struct.pack("<3I", PROTOCOL, 11, 100),
+               struct.pack("<4I", PROTOCOL, 6, 101, 1), struct.pack("<4I", PROTOCOL, 6, 100, 3), forget(3), survey(3),
+               struct.pack("<3I", PROTOCOL, 8, 1), struct.pack("<4I", PROTOCOL, 9, 1, 1), way(3, here, here, .3)]
+        # A game that nobody has begun, one on a level that is gone, and one on a level of something else.
+        for session, place in ((101, 1), (100, 3), (100, 2)):
+            bad.append(struct.pack("<4I", PROTOCOL, 5, session, place) + turn[16:])
+        for number, request in enumerate(bad):
+            assert worker.ask(request)[:4] == REFUSED, f"accepted malformed request {number}"
+            game.tick(1 / 60, *here)
+    return len(bad)
 
 
 def main():
@@ -766,16 +930,19 @@ def main():
     orders = [order(seed, seed) for seed in range(LEVELS)] + [order(9, 1, 1), order(10, RESERVOIR, RESERVOIR)]
     digest = hashlib.sha256(b"".join(ask(orders))).hexdigest()
     assert digest == SCENES_DIGEST, f"other levels: {digest}"
+    malformed = len(malformed) + check_refusals()
     for seed, level in FIGHTS:
         check_stairs(campaigns[seed], seed, level)
-    turns = [turn for seed, level in FIGHTS for turn in check_fight(campaigns[seed], seed, level)]
-    digest = hashlib.sha256(b"".join(turns)).hexdigest()
-    assert digest == FIGHTS_DIGEST, f"other fights: {digest}"
-    turns = [turn for match in MATCHES for turn in check_match(*match)]
-    digest = hashlib.sha256(b"".join(turns)).hexdigest()
-    assert digest == MATCHES_DIGEST, f"other matches: {digest}"
+    fights = [turn for seed, level in FIGHTS for turn in check_fight(campaigns[seed], seed, level)]
+    runs = [turn for seed, level in RUNS for turn in check_run(campaigns[seed], seed, level)]
+    matches = [turn for match in MATCHES for turn in check_match(*match)]
+    for name, turns, known in (("fights", fights, FIGHTS_DIGEST), ("runs", runs, RUNS_DIGEST),
+                               ("matches", matches, MATCHES_DIGEST)):
+        digest = hashlib.sha256(b"".join(turns)).hexdigest()
+        assert digest == known, f"other {name}: {digest}"
     print(f"Passed: {len(SEEDS)} known campaigns, {len(orders)} known levels, {routes} shortest routes, "
-          f"{len(FIGHTS)} known fights, {len(MATCHES)} known matches, {len(malformed)} bad requests refused")
+          f"{len(FIGHTS)} known fights, {len(RUNS)} known runs, {len(MATCHES)} known matches, "
+          f"{malformed} bad requests refused")
 
 
 if __name__ == "__main__":

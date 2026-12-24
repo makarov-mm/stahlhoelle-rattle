@@ -43,8 +43,9 @@ class VulkanContext {
     // Device addresses are requested only when hardware ray tracing is active.
     [[nodiscard]] Buffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                                       VkMemoryPropertyFlags properties) const;
-    // A device-local 2D image with a colour view.
-    [[nodiscard]] Image createImage(VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) const;
+    // A device-local 2D image with a colour view; one of several layers is seen as an array.
+    [[nodiscard]] Image createImage(VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                                    std::uint32_t layers = 1) const;
 
     // Records commands with `record`, submits them and waits until they finish.
     template <std::invocable<VkCommandBuffer> Record> void submitAndWait(Record &&record) const {

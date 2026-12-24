@@ -2,14 +2,15 @@
 //! between them.
 
 use crate::breeds::Breeds;
-use crate::canvas::{Pool, Pump};
-use crate::enemies::Troop;
+use crate::canvas::{Barrier, Casting, Incubator, Lift, Pool, Prop, Pump, Rotor};
+use crate::enemies::Placement;
 use crate::geometry::{DOOR_HEIGHT, Door, Obstacle, Rect, Sector, Vec3, high, low, magnitude, sector_at, vec3};
 use crate::intake;
-use crate::model::{LEVELS, Pickup, Spawn, Step};
+use crate::machines::Ride;
+use crate::model::{LEVELS, Pickup, Spawn, World};
 use crate::navigation::Navigator;
 use crate::raster::Raster;
-use crate::rivals::Arena;
+use crate::scene::Scene;
 
 /// What somebody steps on: the numbers of the game's `StepSurface`.
 pub mod surface {
@@ -28,6 +29,13 @@ pub struct Hit {
     pub normal: Vec3,
 }
 
+/// A barrier that a machine moves, and where that stands at the start.
+#[derive(Clone, Copy)]
+pub struct Gate {
+    pub barrier: Barrier,
+    pub closed: Obstacle,
+}
+
 pub struct Place {
     pub id: u32,
     /// Of the campaign.
@@ -38,19 +46,32 @@ pub struct Place {
     pub open: Vec<bool>,
     /// Whether each pair of rooms shares a door.
     joined: Vec<bool>,
-    doors: Vec<Door>,
+    pub doors: Vec<Door>,
     /// The doors of each room.
-    exits: Vec<Vec<usize>>,
-    /// The numbers of the doors' panels among the obstacles.
-    panels: Vec<usize>,
-    obstacles: Vec<Obstacle>,
-    /// Whether each obstacle rings under steps.
+    pub exits: Vec<Vec<usize>>,
+    /// The door on each level that is locked, and the portal.
+    pub locks: [usize; LEVELS],
+    pub goals: [Vec3; LEVELS],
+
+    /// What stands there, with the machines and doors where they are now.
+    pub obstacles: Vec<Obstacle>,
+    /// Whether each obstacle rings under steps, and whether it belongs to a room's outer wall.
     metal: Vec<bool>,
+    pub wall: Vec<bool>,
     layout: Raster,
-    /// The obstacles that have moved sideways, so that `layout` is wrong about them.
+    /// The obstacles that move sideways, so that `layout` is wrong about them.
     strays: Vec<u32>,
     /// The obstacles that somebody in each room can touch.
-    solids: Vec<Vec<u32>>,
+    pub solids: Vec<Vec<u32>>,
+    /// The numbers of the doors' panels among the obstacles.
+    pub panels: Vec<usize>,
+    pub lifts: Vec<Lift>,
+    pub rides: Vec<Ride>,
+    pub gate: Option<Gate>,
+    pub casting: Option<(Casting, Gate)>,
+    /// The enemies who stand in the way, by the number of their spawn.
+    pub bodies: Vec<Obstacle>,
+
     pub navigator: Navigator,
     pub spawns: Vec<Spawn>,
     /// The room of each spawn.
@@ -58,34 +79,33 @@ pub struct Place {
     /// The spawns of each level.
     pub patrols: Vec<Vec<usize>>,
     pub pickups: Vec<Pickup>,
+    /// The room of each item.
+    pub shelves: Vec<usize>,
+    pub props: Vec<Prop>,
     /// The water in some rooms.
-    pools: Vec<(usize, Pool)>,
+    pub pools: Vec<(usize, Pool)>,
+    pub ladders: Vec<Vec3>,
+    pub rotors: Vec<Rotor>,
+    pub pods: Vec<Incubator>,
+    /// The lamp over the first landing of each level, with its room.
+    pub rigs: Vec<(usize, Vec3)>,
     pub pump: Option<Pump>,
     pub breeds: Breeds,
-    /// The enemies of a level as the last reply has described them.
-    pub troop: Option<Troop>,
-    /// The deathmatch that takes place here.
-    pub arena: Option<Arena>,
+    /// The bounds of a fish in each picture of it, if the game has told them.
+    pub fish: Vec<Obstacle>,
+    /// The number of the session whose machines and enemies are here now.
+    pub guest: u32,
 }
 
 /// What a place is made of.
 pub struct Parts {
     pub id: u32,
     pub seed: u32,
-    pub sectors: Vec<Sector>,
-    pub open: Vec<bool>,
-    pub doors: Vec<Door>,
-    pub panels: Vec<usize>,
-    pub obstacles: Vec<Obstacle>,
-    /// The numbers of the obstacles that ring under steps.
-    pub decks: Vec<usize>,
-    pub solids: Vec<Vec<u32>>,
-    pub navigator: Navigator,
-    pub spawns: Vec<Spawn>,
-    pub pickups: Vec<Pickup>,
-    pub pools: Vec<(usize, Pool)>,
-    pub pump: Option<Pump>,
+    pub world: World,
+    pub scene: Scene,
     pub breeds: Breeds,
+    /// The centimetres of free space that everybody needs.
+    pub space: u8,
 }
 
 /// The obstacles within a metre of each room's floor plan.
@@ -192,70 +212,111 @@ fn settle(sectors: &[Sector], spawns: &[Spawn]) -> (Vec<usize>, Vec<Vec<usize>>)
     (homes, patrols)
 }
 
+/// Marks some of the obstacles.
+fn marked(count: usize, numbers: &[usize]) -> Vec<bool> {
+    let mut marks = vec![false; count];
+    for number in numbers {
+        marks[*number] = true;
+    }
+    marks
+}
+
+fn shut(obstacles: &[Obstacle], barrier: Barrier) -> Gate {
+    Gate { barrier, closed: obstacles[barrier.obstacle] }
+}
+
+fn plan(sectors: &[Sector]) -> Raster {
+    let mut outlines = Vec::new();
+    for room in sectors {
+        outlines.push(room.outline);
+    }
+    Raster::new(&outlines)
+}
+
+fn layout(obstacles: &[Obstacle]) -> Raster {
+    let mut shadows = Vec::new();
+    for it in obstacles {
+        shadows.push(shadow(it));
+    }
+    Raster::new(&shadows)
+}
+
+/// The lifts that leave the place that they have in the layout.
+fn strays(lifts: &[Lift]) -> Vec<u32> {
+    let mut strays = Vec::new();
+    for lift in lifts {
+        if lift.slide != 0.0 {
+            strays.push(lift.obstacle as u32);
+        }
+    }
+    strays
+}
+
+/// The room of each item.
+fn shelves(sectors: &[Sector], pickups: &[Pickup]) -> Vec<usize> {
+    let mut shelves = Vec::new();
+    for pickup in pickups {
+        shelves.push(sector_at(sectors, pickup.at));
+    }
+    shelves
+}
+
 impl Place {
     pub fn new(from: Parts) -> Place {
-        let (mut outlines, mut shadows) = (Vec::new(), Vec::new());
-        for room in &from.sectors {
-            outlines.push(room.outline);
-        }
-        for it in &from.obstacles {
-            shadows.push(shadow(it));
-        }
-        let mut metal = vec![false; from.obstacles.len()];
-        for deck in &from.decks {
-            metal[*deck] = true;
-        }
-        let (joined, exits) = join(from.sectors.len(), &from.doors);
-        let (homes, patrols) = settle(&from.sectors, &from.spawns);
+        let (world, scene) = (from.world, from.scene);
+        let canvas = scene.canvas;
+        let obstacles = canvas.obstacles;
+        let gate = match canvas.gate {
+            Some(barrier) => Some(shut(&obstacles, barrier)),
+            None => None,
+        };
+        let casting = match canvas.casting {
+            Some(it) => Some((it.0, shut(&obstacles, it.1))),
+            None => None,
+        };
+        let (joined, exits) = join(world.sectors.len(), &world.doors);
+        let (homes, patrols) = settle(&world.sectors, &scene.spawns);
+        let nowhere = vec3(0.0, -100.0, 0.0);
         Place {
             id: from.id,
             seed: from.seed,
-            plan: Raster::new(&outlines),
-            sectors: from.sectors,
-            open: from.open,
+            plan: plan(&world.sectors),
+            shelves: shelves(&world.sectors, &scene.pickups),
+            sectors: world.sectors,
+            open: scene.open,
             joined,
-            doors: from.doors,
+            doors: world.doors,
             exits,
-            panels: from.panels,
-            layout: Raster::new(&shadows),
-            obstacles: from.obstacles,
-            metal,
-            strays: Vec::new(),
-            solids: from.solids,
-            navigator: from.navigator,
-            spawns: from.spawns,
+            locks: world.locks,
+            goals: world.goals,
+            metal: marked(obstacles.len(), &canvas.decks),
+            wall: marked(obstacles.len(), &canvas.walls),
+            layout: layout(&obstacles),
+            strays: strays(&canvas.lifts),
+            solids: scene.solids,
+            panels: canvas.panels,
+            rides: vec![Ride::start(); canvas.lifts.len()],
+            lifts: canvas.lifts,
+            gate,
+            casting,
+            obstacles,
+            bodies: vec![Obstacle { lo: nowhere, hi: nowhere }; scene.spawns.len()],
+            navigator: Navigator::new(scene.grid, from.space),
+            spawns: scene.spawns,
             homes,
             patrols,
-            pickups: from.pickups,
-            pools: from.pools,
-            pump: from.pump,
+            pickups: scene.pickups,
+            props: canvas.props,
+            pools: canvas.pools,
+            ladders: canvas.ladders,
+            rotors: canvas.rotors,
+            pods: canvas.pods,
+            rigs: canvas.rigs,
+            pump: canvas.pump,
             breeds: from.breeds,
-            troop: None,
-            arena: None,
+            fish: Vec::new(),
+            guest: 0,
         }
-    }
-
-    /// Puts a door or a machine where it is now.
-    pub fn shift(&mut self, number: usize, to: Obstacle) -> Step<()> {
-        if number >= self.obstacles.len() {
-            return Err("A level has no such obstacle");
-        }
-        let was = self.obstacles[number];
-        let sideways = was.lo.x != to.lo.x || was.hi.x != to.hi.x || was.lo.z != to.lo.z || was.hi.z != to.hi.z;
-        if sideways && !self.strayed(number as u32) {
-            self.strays.push(number as u32);
-        }
-        self.obstacles[number] = to;
-        Ok(())
-    }
-
-    fn strayed(&self, number: u32) -> bool {
-        for stray in &self.strays {
-            if *stray == number {
-                return true;
-            }
-        }
-        false
     }
 
     // Rooms.
@@ -374,6 +435,36 @@ impl Place {
         false
     }
 
+    /// The numbers of the obstacles that somebody in one of some rooms can touch, in their order.
+    pub fn standing_in(&self, rooms: &[usize]) -> Vec<usize> {
+        let mut listed = vec![false; self.obstacles.len()];
+        for room in rooms {
+            for id in &self.solids[*room] {
+                listed[*id as usize] = true;
+            }
+        }
+        let mut numbers = Vec::new();
+        for i in 0..listed.len() {
+            if listed[i] {
+                numbers.push(i);
+            }
+        }
+        numbers
+    }
+
+    /// The top of what is under a point, if it isn't much higher than a thing's underside.
+    pub fn support(&self, at: Vec3, foot: f32) -> f32 {
+        let mut top = -40.0;
+        for id in &self.solids[self.room_at(at)] {
+            let it = &self.obstacles[*id as usize];
+            let under = at.x > it.lo.x && at.x < it.hi.x && at.z > it.lo.z && at.z < it.hi.z;
+            if under && it.hi.y <= foot + 0.3 {
+                top = high(top, it.hi.y);
+            }
+        }
+        top
+    }
+
     /// The obstacles of a room, enlarged on all sides. Whether a line between two points misses them.
     pub fn sweep(&self, room: usize, from: Vec3, to: Vec3, pad: Vec3) -> bool {
         let delta = to.sub(from);
@@ -442,8 +533,21 @@ impl Place {
         Some(hit)
     }
 
-    pub fn obstacle(&self, number: usize) -> Obstacle {
-        self.obstacles[number]
+    /// The box in which shots hit a fish. It follows the model.
+    pub fn fish_body(&self, pose: &Placement) -> Option<Obstacle> {
+        let picture = pose.picture as usize;
+        if picture >= self.fish.len() {
+            return None;
+        }
+        let it = &self.fish[picture];
+        let middle = pose.origin.add(pose.turned(it.lo.add(it.hi).scale(0.5)));
+        let half = it.hi.sub(it.lo).scale(0.5);
+        let reach = vec3(
+            magnitude(pose.x.x) * half.x + magnitude(pose.z.x) * half.z,
+            half.y * pose.y.y,
+            magnitude(pose.x.z) * half.x + magnitude(pose.z.z) * half.z,
+        );
+        Some(Obstacle { lo: middle.sub(reach), hi: middle.add(reach) })
     }
 
     // Ways.

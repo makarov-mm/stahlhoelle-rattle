@@ -78,6 +78,18 @@ Timbre timbre(Cue cue, double age) {
         return {.hz = 520 - 230 * std::sin(age * 13), .decay = 12, .rough = .93, .volume = .17};
     case Cue::Step:
         return {.hz = 56, .decay = 24, .rough = .74, .volume = .09};
+    case Cue::Land:
+        return {.hz = 74 - 90 * std::min(age, .3), .decay = 17, .rough = .55, .volume = .42};
+    case Cue::Heartbeat:
+        // Two thuds, the second one softer.
+        return {.hz = 47,
+                .decay = 0,
+                .rough = .12,
+                .volume = .5 * std::exp(-24 * age) + (age > .21 ? .34 * std::exp(-24 * (age - .21)) : 0.)};
+    case Cue::Hit:
+        return {.hz = 1480, .decay = 48, .rough = .2, .volume = .22};
+    case Cue::Kill:
+        return {.hz = age < .055 ? 988. : 659., .decay = 19, .rough = .1, .volume = .2};
     case Cue::Shot:
     case Cue::Boom:
     case Cue::Attack:
@@ -99,6 +111,52 @@ Timbre timbre(Cue cue, double age) {
     default:
         return {.hz = 660 + 500 * age, .decay = 9, .rough = 0, .volume = .14};
     }
+}
+
+// The sounds of the interface and of the player's own body are not of the room.
+bool inTheRoom(Cue cue) {
+    switch (cue) {
+    case Cue::MenuMove:
+    case Cue::MenuChoose:
+    case Cue::Heartbeat:
+    case Cue::Hit:
+    case Cue::Kill:
+        return false;
+    default:
+        return true;
+    }
+}
+
+// How far the pitch of a cue strays from one time to the next.
+float strays(Cue cue) {
+    switch (cue) {
+    case Cue::Step:
+    case Cue::MetalStep:
+    case Cue::WadeStep:
+    case Cue::Land:
+    case Cue::Bounce:
+    case Cue::Ricochet:
+        return .07f;
+    case Cue::Shot:
+    case Cue::Swing:
+    case Cue::Boom:
+    case Cue::Nail:
+    case Cue::Lob:
+    case Cue::Launch:
+    case Cue::Blast:
+    case Cue::Attack:
+    case Cue::Pain:
+        return .035f;
+    default:
+        return 0;
+    }
+}
+
+// Loud moments are rounded off instead of cut.
+double limited(double v) {
+    constexpr double knee = .6, most = .95;
+    const double over = std::abs(v) - knee;
+    return over <= 0 ? v : std::copysign(knee + (most - knee) * std::tanh(over / (most - knee)), v);
 }
 
 // Which file is which cue; files that share a cue and a variant take turns.
@@ -230,13 +288,14 @@ Sound::Sound(bool live, const std::filesystem::path &assets) {
 
 Sound::~Sound() = default;
 
-void Sound::ambience(int room, const SceneryMix &scenery) {
+void Sound::ambience(int room, const SceneryMix &scenery, const Acoustics &acoustics) {
     const std::scoped_lock lock(mutex);
     sector = room;
     listener_ = scenery;
+    acoustics_ = acoustics;
 }
 
-void Sound::play(Cue cue, float pan, float gain, int variant) {
+void Sound::play(Cue cue, float pan, float gain, int variant, float clarity) {
     if (!thread.joinable())
         return;
     int clip = -1;
@@ -246,15 +305,20 @@ void Sound::play(Cue cue, float pan, float gain, int variant) {
             clip = turns[turn++ % turns.size()];
     }
 
+    gain = std::clamp(gain, 0.f, 1.f);
+    Voice voice{.cue = cue, .clip = clip, .time = 0, .pan = std::clamp(pan, -1.f, 1.f), .gain = gain};
+    voice.pitch = 1 + strays(cue) * std::uniform_real_distribution(-1.f, 1.f)(chance_);
+    if (clarity < .98f) {
+        const float highest = 420 * std::pow(42.f, std::max(clarity, 0.f)); // Hz
+        voice.open = 1 - std::exp(-2 * std::numbers::pi_v<float> * highest / kRate);
+    }
+    // What is far away reaches the ear by way of the walls more than directly.
+    voice.echo = inTheRoom(cue) && gain > 0 ? 1 / std::sqrt(gain) : 0.f;
+
     const std::scoped_lock lock(mutex);
 
-    if (pending.size() < kMaxPending) {
-        pending.push_back({.cue = cue,
-                           .clip = clip,
-                           .time = 0,
-                           .pan = std::clamp(pan, -1.f, 1.f),
-                           .gain = std::clamp(gain, 0.f, 1.f)});
-    }
+    if (pending.size() < kMaxPending)
+        pending.push_back(voice);
 }
 
 void Sound::mix(std::stop_token stop) {
@@ -296,6 +360,7 @@ void Sound::mix(std::stop_token stop) {
     float swellIn = 0, loudness = 1;
 
     std::vector<Voice> voices;
+    Reverb reverb(kRate);
     unsigned seed = 27843;
     std::uint64_t frame = 0;
     double lowpass = 0, air = 0, phases[3]{};
@@ -313,6 +378,7 @@ void Sound::mix(std::stop_token stop) {
                 const std::lock_guard lock(mutex);
                 room = sector;
                 listener = listener_;
+                reverb.enter(acoustics_);
                 // Several audio blocks may be requested between two game frames.
                 // Advance the estimate until ambience() supplies a fresh animation time.
                 listener_.seconds += double(kBlockFrames) / kRate;
@@ -381,6 +447,7 @@ void Sound::mix(std::stop_token stop) {
                 r += air * sfxLevel * .046;
                 l += scenery[i].left * sfxLevel;
                 r += scenery[i].right * sfxLevel;
+                double heard = .4 * (scenery[i].left + scenery[i].right) * sfxLevel;
                 for (Voice &v : voices) {
                     const double age = v.time;
                     double s = 0;
@@ -396,14 +463,19 @@ void Sound::mix(std::stop_token stop) {
                         s = v.gain * tone.volume * std::min(1., age * 170) * std::exp(-tone.decay * age) *
                             ((1 - tone.rough) * std::sin(kTau * age * tone.hz) + tone.rough * lowpass * 2.6);
                     }
-                    s *= sfxLevel;
+                    v.muffled += v.open * (float(s) - v.muffled);
+                    s = v.muffled * sfxLevel;
                     l += s * (1 - .75 * v.pan);
                     r += s * (1 + .75 * v.pan);
-                    v.time += 1.f / kRate;
+                    heard += s * v.echo;
+                    v.time += v.pitch / kRate;
                 }
+                const Stereo echo = reverb.sample(float(heard));
+                l += echo.left;
+                r += echo.right;
                 gain += (float(!silent) - gain) * .0005f; // muting fades instead of clicking
-                samples[j][2 * i] = short(std::clamp(l * gain, -.90, .90) * 32767);
-                samples[j][2 * i + 1] = short(std::clamp(r * gain, -.90, .90) * 32767);
+                samples[j][2 * i] = short(limited(l * gain) * 32767);
+                samples[j][2 * i + 1] = short(limited(r * gain) * 32767);
             }
             std::erase_if(voices, [&](const Voice &v) {
                 return v.time > (v.clip < 0 ? kVoiceLife

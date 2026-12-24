@@ -28,6 +28,7 @@ struct Options {
     int frames = 48;
     bool pt = false, clean = false; // start path traced; hide the HUD
     bool compute = false;           // use the software BVH compute tracer even where hardware ray tracing works
+    std::optional<bool> indirectLight;
 
     [[nodiscard]] std::filesystem::path capturePath(std::size_t shot) const;
 };

@@ -130,6 +130,6 @@ void Challenge::environment(Station &s, Scene &scene, Vec3 feet, float dt) {
     if (hazardClock_ >= period) {
         hazardClock_ = 0;
         if (caught)
-            s.hurt(8.f + wave * 2.f, strike_);
+            s.hurt(scene, 8.f + wave * 2.f, strike_);
     }
 }

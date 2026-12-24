@@ -1,5 +1,6 @@
 #pragma once
 #include "levels/Level.h"
+#include "platform/RattleLink.h"
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -32,9 +33,9 @@ public:
     [[nodiscard]] Resume load(Player &, Station &, Scene &);
 
     // False if the slot is not writable, the state is not finite or the file could not be replaced.
-    bool save(Player &, Station &);
-    // At most one write in flight and one more recent snapshot waiting to replace it on disk.
-    bool requestSave(const Player &, const Station &);
+    bool save(Player &, Station &, const Scene &);
+    // At most one write in flight and one more recent game waiting to replace it on disk.
+    bool requestSave(Player &, Station &, const Scene &);
     std::optional<bool> pollSave();
     [[nodiscard]] bool finishSaves();
     [[nodiscard]] bool writable() const;
@@ -47,15 +48,14 @@ public:
     bool setAsideDamaged();
 
 private:
-    struct Snapshot;
     struct Writer;
     std::unique_ptr<Writer> writer_;
-    bool writeSnapshot(Snapshot &);
+    bool write(const rattle::Bytes &game);
     std::filesystem::path file_;
     void *lock_{};
     bool preserveDamaged_{}, useBackup_{};
-    template <class Visit> static void fields(Visit &, Player &, Station &);
-    template <class Visit> static bool simulation(Visit &, Player &, Station &);
+    template <class Visit> static bool fields(Visit &, Player &, Station &);
+    [[nodiscard]] static bool plausible(const Station &);
     Rebuild rebuild_;
     bool restore(const std::filesystem::path &, Player &, Station &, Scene &);
 };

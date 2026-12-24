@@ -2,10 +2,12 @@
 //! drawn. Then the bolts and grenades fly on.
 
 use crate::breeds::{Breed, act, key_at};
+use crate::canvas::Incubator;
 use crate::enemies::{Events, Heard, Placement, Pose, Rules, Shot, Troop, mode, noise};
 use crate::geometry::{Obstacle, TAU, Vec3, atan2, cos, flat, high, low, magnitude, sin, turned, vec3};
 use crate::model::{CRAWLER, Spawn, kind};
 use crate::place::{Place, entry};
+use crate::wave::Call;
 
 const HEARING: f32 = 7.0; // An enemy notices somebody this close on its own floor,
 const STOREY: f32 = 2.5;
@@ -20,7 +22,23 @@ pub const GRAVITY: f32 = 9.8;
 const VARIETY: f32 = 0.08; // No two of a kind are the same size: up to this share either way.
 pub const STRUCK: f32 = 0.12; // The seconds for which a wounded body swells, and by what share.
 const SWELLING: f32 = 0.07;
+const STRIDE: f32 = 0.8; // A share of the enemy's height.
 pub const LEAP_SECONDS: f32 = 0.62;
+
+/// What happens to the enemies of a level.
+#[derive(Clone, Copy)]
+pub enum Action {
+    /// Some time passes, with the player's feet in a place.
+    Tick(Vec3, f32),
+    /// A shot has hit one of them with some damage.
+    Wound(usize, f32),
+    /// A shot has travelled from a point in a direction as far as this.
+    React(Vec3, Vec3, f32),
+    /// Something explodes in a place, with a radius and the damage in its middle.
+    Blast(Vec3, f32, f32),
+    BreakOut(Incubator),
+    Call(Call),
+}
 
 /// Where the player is, and the length of the tick.
 #[derive(Clone, Copy)]
@@ -76,7 +94,7 @@ pub fn standing(at: Vec3, yaw: f32) -> Placement {
 }
 
 /// With the X axis along a direction, and the others anywhere across it.
-fn aimed(at: Vec3, direction: Vec3) -> Placement {
+pub fn aimed(at: Vec3, direction: Vec3) -> Placement {
     let mut placement = Placement::hidden();
     placement.origin = at;
     placement.x = direction.unit();
@@ -97,6 +115,20 @@ impl<'a> Battle<'a> {
             shots.push(None);
         }
         Battle { place, ids, rules, now, poses, shots, events: Events::new() }
+    }
+
+    /// Lets something happen to them. The answer to a break-out is whether there was a number for the mutant,
+    /// and that to a call is the size of the wave.
+    pub fn happen(&mut self, action: Action) -> u32 {
+        match action {
+            Action::Tick(player, dt) => self.tick(player, dt),
+            Action::Wound(enemy, damage) => self.wound(enemy, damage),
+            Action::React(origin, direction, distance) => self.react(origin, direction, distance),
+            Action::Blast(centre, radius, damage) => self.blast(centre, radius, damage),
+            Action::BreakOut(pod) => return self.break_out(&pod) as u32,
+            Action::Call(call) => return self.call(&call),
+        }
+        0
     }
 
     pub fn spawn(&self, k: usize) -> Spawn {
@@ -128,7 +160,7 @@ impl<'a> Battle<'a> {
             1 => 15,
             _ => 16,
         };
-        self.events.heard.push(Heard { noise, at, kind, voice });
+        self.events.heard.push(Heard { noise, at, voice });
     }
 
     pub fn tick(&mut self, player: Vec3, dt: f32) {
@@ -149,7 +181,11 @@ impl<'a> Battle<'a> {
         if !self.now.enemies[k].placed {
             self.appear(k);
         }
-        let before = self.now.enemies[k].position;
+        let enemy = &mut self.now.enemies[k];
+        if enemy.mode != mode::PAIN {
+            enemy.braced = high(0.0, enemy.braced - t.dt);
+        }
+        let before = enemy.position;
         let mut room = self.place.room_at(before);
         let mut seen = before;
         if self.now.enemies[k].leap > 0.0 && self.now.enemies[k].alive() {
@@ -161,6 +197,18 @@ impl<'a> Battle<'a> {
         let after = self.now.enemies[k].position;
         if after.x != before.x || after.z != before.z {
             room = self.place.room_at(after);
+            let kind = self.spawn(k).kind;
+            let height = self.breed(k).build.height;
+            let enemy = &mut self.now.enemies[k];
+            let walks =
+                enemy.mutant > 0 || (kind != kind::SCRAG && kind != kind::ROTFISH && kind != kind::TARSPAWN);
+            if walks && enemy.alive() && enemy.leap <= 0.0 && enemy.mode != mode::TRAVERSE {
+                enemy.tread += flat(after.sub(before));
+                if enemy.tread > STRIDE * high(1.0, height) {
+                    enemy.tread = 0.0;
+                    self.events.steps.push((after, height > 2.0));
+                }
+            }
         }
         self.draw(k, seen, room, t.dt);
     }
@@ -361,6 +409,12 @@ impl<'a> Battle<'a> {
         placement.y = placement.y.scale(size);
         placement.z = placement.z.scale(size);
 
+        if alive && !mutant && spawn.kind == kind::ROTFISH {
+            if let Some(body) = self.place.fish_body(&placement) {
+                self.poses[k] = Some(Pose { placement, body });
+                return;
+            }
+        }
         // A body on the floor is no obstacle.
         let half = breed.build.half;
         let (sunk, top) = if alive { (0.0, breed.build.height) } else { (100.0, -100.0) };

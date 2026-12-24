@@ -7,18 +7,32 @@
 #include <type_traits>
 #include <vector>
 
-// Requests to the Rattle worker (rattle/stahl), a process that generates campaigns, builds levels, finds ways and
-// moves the enemies. A message consists of 32-bit little-endian words, except for a grid's lists of bytes.
+// Requests to the Rattle worker (rattle/stahl), a process that generates campaigns, builds levels and plays the game
+// by its rules. A message consists of 32-bit little-endian words, except for a grid's lists of bytes.
 namespace rattle {
     using Bytes = std::vector<std::uint8_t>;
     using Exchange = std::function<Bytes(std::span<const std::uint8_t> request)>;
 
-    inline constexpr std::uint32_t kProtocol = 11; // Raise this with PROTOCOL in rattle/stahl/src/wire.rs.
-    enum class Request : std::uint32_t { Campaign = 1, Forget, Route, Build, Dispatch, Bout };
+    inline constexpr std::uint32_t kProtocol = 13; // Raise this with PROTOCOL in rattle/stahl/src/wire.rs.
+    enum class Request : std::uint32_t { Campaign = 1, Forget, Route, Build, Play, Save, Load, Walk, Fish, Survey, Minds };
 
     // The game needs a worker before its first campaign. Returns the previous one.
     Exchange connect(Exchange exchange);
     [[nodiscard]] Bytes exchange(std::span<const std::uint8_t> request);
+
+    // The number of something that the worker keeps for this side. It forgets that when this object goes.
+    class Ticket {
+        unsigned id_;
+
+    public:
+        explicit Ticket(unsigned id) : id_(id) {}
+        ~Ticket();
+        Ticket(const Ticket &) = delete;
+        Ticket &operator=(const Ticket &) = delete;
+        // A number that nothing has had yet.
+        [[nodiscard]] static unsigned next();
+        [[nodiscard]] unsigned id() const { return id_; }
+    };
 
     class Writer {
         template <class T> void put(const T &value) {
@@ -26,13 +40,18 @@ namespace rattle {
                 vector(value);
             else if constexpr (std::is_same_v<T, float>)
                 real(value);
-            else
+            else if constexpr (sizeof(T) > 4) {
+                word(static_cast<std::uint32_t>(value));
+                word(static_cast<std::uint32_t>(static_cast<std::uint64_t>(value) >> 32));
+            } else
                 number(value);
         }
 
     public:
         Bytes bytes;
+        bool finite = true; // whether no number written so far is a NaN or infinite
 
+        Writer() = default;
         explicit Writer(Request kind);
         void word(std::uint32_t value);
         void number(auto value) { word(static_cast<std::uint32_t>(value)); }
@@ -54,13 +73,17 @@ namespace rattle {
                 value = flag();
             else if constexpr (std::is_enum_v<T>)
                 value = static_cast<T>(below(static_cast<std::size_t>(T::Count)));
-            else
+            else if constexpr (sizeof(T) > 4) {
+                const std::uint64_t low = word();
+                value = static_cast<T>(low | std::uint64_t{word()} << 32);
+            } else
                 value = static_cast<T>(word());
         }
 
     public:
+        explicit Reader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
         // Throws the worker's own message if it refused the request.
-        explicit Reader(std::span<const std::uint8_t> reply);
+        [[nodiscard]] static Reader reply(std::span<const std::uint8_t> bytes);
         std::uint8_t byte();
         std::uint32_t word();
         std::uint32_t below(std::size_t limit);
@@ -71,6 +94,7 @@ namespace rattle {
         Vec3 vector();
         // Reads each value in the form of its type. An enumeration ends with `Count`.
         void operator()(auto &...values) { (get(values), ...); }
+        [[nodiscard]] std::span<const std::uint8_t> rest() const { return bytes_; }
         void finish() const; // throws if anything is left
     };
 }

@@ -8,6 +8,8 @@ namespace {
     constexpr float kGravity = 9.8f; // m/s^2
     constexpr float kPuffDrag = 2.6f, kLift = 1.3f; // 1/s; hot gas rises, m/s
     constexpr float kBounce = .42f; // of the speed that wreckage keeps when it lands
+    constexpr float kTracerSpeed = 130.f, kStreak = .025f; // m/s; a spark is as long as its way in this time, seconds
+    constexpr unsigned kShell = 6, kSplinter = 7; // pictures of the wreckage
 }
 
 float Effects::random() {
@@ -66,6 +68,37 @@ void Effects::ricochet(Vec3 at, Vec3 direction) {
     sparks_[sparkHead_++ % sparks_.size()] = {at, direction * 24.f, .14f};
 }
 
+void Effects::tracer(Vec3 muzzle, Vec3 target) {
+    // The streak starts and ends with its whole length between the two.
+    constexpr float half = .5f * kTracerSpeed * kStreak;
+    const float way = length(target - muzzle) - 2 * half;
+    if (way < 1)
+        return;
+    const Vec3 direction = normalize(target - muzzle);
+    sparks_[sparkHead_++ % sparks_.size()] = {muzzle + direction * half, direction * kTracerSpeed, way / kTracerSpeed};
+}
+
+void Effects::splinter(Vec3 at, Vec3 normal, unsigned count) {
+    for (unsigned i = 0; i < count; ++i)
+        chunks_[chunkHead_++ % chunks_.size()] = {
+            .at = at,
+            .velocity = normalize(normal + scatter(.4f) * .7f) * (1.5f + 3 * random()),
+            .life = .7f + .5f * random(),
+            .turn = 6 * random(),
+            .spin = 14 * random(),
+            .frame = kSplinter};
+}
+
+void Effects::eject(Vec3 at, Vec3 velocity) {
+    chunks_[chunkHead_++ % chunks_.size()] = {
+        .at = at,
+        .velocity = velocity + scatter(0) * .35f,
+        .life = 2.2f + .6f * random(),
+        .turn = 6 * random(),
+        .spin = 11 + 9 * random(),
+        .frame = kShell};
+}
+
 void Effects::burst(Vec3 centre, float radius) {
     // The core reaches the damage boundary, then dissipates into the longer-lived plumes.
     puff({
@@ -116,12 +149,6 @@ void Effects::burst(Vec3 centre, float radius) {
             .turn = 6 * random(),
             .spin = 6 + 9 * random()
         };
-}
-
-void Effects::shatter(Vec3 centre, bool ice) {
-    for (int i = 0; i < 8; ++i)
-        chunks_[chunkHead_++ % chunks_.size()] = {
-            centre, scatter(.8f) * (2 + 3 * random()), 1.2f + random(), 6 * random(), 12 * random(), ice ? 1u : 2u};
 }
 
 void Effects::crackCapsule(Scene &scene, Vec3 hit, Vec3 normal, bool mature) {
@@ -246,10 +273,9 @@ void Effects::tick(Scene &scene, float dt) {
         if (placement.shown) {
             s.life -= dt;
             fly(s.at, s.velocity, .5f);
-            // A streak as long as the way of a fortieth of a second.
             placement.aim(s.at, s.velocity);
             const float heat = std::clamp(s.life * 10.f, .15f, 1.f);
-            placement.x = placement.x * (heat * std::max(.05f, length(s.velocity) * .025f));
+            placement.x = placement.x * (heat * std::max(.05f, length(s.velocity) * kStreak));
             placement.y = placement.y * heat;
             placement.z = placement.z * heat;
         }
@@ -263,7 +289,12 @@ void Effects::tick(Scene &scene, float dt) {
             if (fly(c.at, c.velocity, kBounce))
                 c.spin *= .5f;
             c.turn += c.spin * dt;
-            placement.stand(c.at, c.turn);
+            // A shell tumbles through the air and comes to lie on its side.
+            const float tumble = std::min(1.f, .6f * length(c.velocity)) * std::sin(2.3f * c.turn);
+            if (c.frame == kShell)
+                placement.aim(c.at, {std::cos(c.turn), tumble, std::sin(c.turn)});
+            else
+                placement.stand(c.at, c.turn);
         }
         scene.place(scene.slots.debris + static_cast<unsigned>(i), placement);
     }

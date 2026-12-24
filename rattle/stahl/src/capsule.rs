@@ -1,6 +1,7 @@
 //! What breaks out of an incubator takes the number of a patrol of the level that isn't needed.
 
 use crate::battle::{Battle, LEAP_SECONDS, standing};
+use crate::canvas::Incubator;
 use crate::enemies::{Pose, mode, noise};
 use crate::geometry::{Obstacle, Vec3, atan2, flat, vec3};
 use crate::levels::ENTRANCES;
@@ -10,18 +11,8 @@ use crate::model::{CRAWLER, kind, stage};
 const ASIDE: [(f32, f32); 7] =
     [(0.0, 0.0), (0.38, 0.0), (-0.32, 0.0), (0.22, 0.52), (0.22, -0.52), (0.75, 0.0), (-0.62, 0.0)];
 
-/// An incubator that breaks.
-#[derive(Clone, Copy)]
-pub struct Capsule {
-    pub room: usize,
-    pub centre: Vec3,
-    pub forward: Vec3,
-    pub landing: Vec3,
-    pub mature: bool,
-}
-
 /// Which mutant an incubator holds.
-fn mutant(capsule: &Capsule) -> u32 {
+fn mutant(capsule: &Incubator) -> u32 {
     if capsule.mature {
         1
     } else if capsule.room == ENTRANCES[stage::BASE].start {
@@ -33,7 +24,7 @@ fn mutant(capsule: &Capsule) -> u32 {
 
 impl Battle<'_> {
     /// Solid ground for a mutant, close to where it should land.
-    fn landing(&self, capsule: &Capsule, forward: Vec3, half: f32) -> Vec3 {
+    fn landing(&self, capsule: &Incubator, forward: Vec3, half: f32) -> Vec3 {
         let side = vec3(-forward.z, 0.0, forward.x);
         for (along, across) in ASIDE {
             let mut at = capsule.landing.add(forward.scale(along)).add(side.scale(across));
@@ -85,7 +76,7 @@ impl Battle<'_> {
     }
 
     /// Lets a mutant out of its incubator. Returns whether there was a number for it.
-    pub fn break_out(&mut self, capsule: &Capsule) -> bool {
+    pub fn break_out(&mut self, capsule: &Incubator) -> bool {
         let mutant = mutant(capsule);
         let build = self.place.breeds.of(0, mutant).build;
         let flat_forward = vec3(capsule.forward.x, 0.0, capsule.forward.z);

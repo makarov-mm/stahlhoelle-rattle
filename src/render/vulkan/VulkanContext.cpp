@@ -87,11 +87,11 @@ bool supportsHardwareRt(VkPhysicalDevice device, const VkPhysicalDevicePropertie
     return rtProps.maxRayRecursionDepth >= 1;
 }
 
-// The compute tracer and temporal resolver bind ten storage buffers, four storage images and one sampler.
+// The passes of a frame share one layout with ten storage buffers, six storage images and two samplers.
 bool supportsComputeTracer(const VkPhysicalDeviceProperties &properties) {
     const VkPhysicalDeviceLimits &limits = properties.limits;
-    return limits.maxPerStageDescriptorStorageBuffers >= 10 && limits.maxPerStageDescriptorStorageImages >= 4 &&
-           limits.maxPerStageDescriptorSamplers >= 1 && limits.maxComputeWorkGroupInvocations >= 64 &&
+    return limits.maxPerStageDescriptorStorageBuffers >= 10 && limits.maxPerStageDescriptorStorageImages >= 6 &&
+           limits.maxPerStageDescriptorSamplers >= 2 && limits.maxComputeWorkGroupInvocations >= 64 &&
            limits.maxPushConstantsSize >= 128 && limits.maxStorageBufferRange >= (1u << 26);
 }
 
@@ -474,14 +474,15 @@ Buffer VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
     return result;
 }
 
-Image VulkanContext::createImage(VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) const {
+Image VulkanContext::createImage(VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                                 std::uint32_t layers) const {
     Image result;
     const VkImageCreateInfo info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                  .imageType = VK_IMAGE_TYPE_2D,
                                  .format = format,
                                  .extent = {extent.width, extent.height, 1},
                                  .mipLevels = 1,
-                                 .arrayLayers = 1,
+                                 .arrayLayers = layers,
                                  .samples = VK_SAMPLE_COUNT_1_BIT,
                                  .tiling = VK_IMAGE_TILING_OPTIMAL,
                                  .usage = usage,
@@ -498,9 +499,9 @@ Image VulkanContext::createImage(VkExtent2D extent, VkFormat format, VkImageUsag
 
     const VkImageViewCreateInfo viewInfo{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                          .image = image,
-                                         .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                         .viewType = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
                                          .format = format,
-                                         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers}};
     VkImageView view = VK_NULL_HANDLE;
     check(vkCreateImageView(device(), &viewInfo, nullptr, &view));
     result.view = {device(), view};

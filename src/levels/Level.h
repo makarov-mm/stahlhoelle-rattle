@@ -94,7 +94,7 @@ struct Door {
 inline std::vector<Sector> sectors(sector::count);
 inline std::vector<Door> doors(doorCount);
 inline unsigned campaignSeed = 1;
-enum class Difficulty : unsigned { Easy, Normal, Hard, Hell };
+enum class Difficulty : unsigned { Easy, Normal, Hard, Hell, Count };
 inline Difficulty difficulty = Difficulty::Normal;
 inline std::array<int, kLevels> shellBox{}; // how many shells a box holds, by level
 inline float enemyHealthScale() { return std::array{.72f, 1.f, 1.22f, 1.48f}[static_cast<unsigned>(difficulty)]; }

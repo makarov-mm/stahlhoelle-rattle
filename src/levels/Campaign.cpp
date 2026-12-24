@@ -1,6 +1,6 @@
 #include "levels/Campaign.h"
+#include "game/Breeds.h"
 #include "game/Items.h"
-#include "game/ai/Garrison.h"
 #include "levels/Objectives.h"
 #include "platform/RattleLink.h"
 #include "world/Scene.h"
@@ -153,7 +153,7 @@ void generateCampaign(unsigned seed, Difficulty skill) {
     request.word(seed);
     const auto reply = rattle::exchange(request.bytes);
 
-    rattle::Reader from(reply);
+    auto from = rattle::Reader::reply(reply);
     auto rooms = readList(from, 39, sector::count, readSector);
     auto links = readList(from, 6, doorCount, readDoor);
     std::array<Objective, kLevels> ways;

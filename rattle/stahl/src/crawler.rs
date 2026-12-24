@@ -55,7 +55,7 @@ impl Climb<'_> {
         if hit.distance < self.space || hit.normal.dot(normal) < 0.99 {
             return None;
         }
-        let wall = self.place.obstacle(hit.obstacle);
+        let wall = self.place.obstacles[hit.obstacle];
         if wall.hi.y < self.roof || wall.lo.y > self.at.y + self.half {
             return None;
         }

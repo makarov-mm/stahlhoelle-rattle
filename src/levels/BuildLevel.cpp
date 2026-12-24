@@ -5,11 +5,21 @@
 #include "assets/WallPanels.h"
 #include "levels/Campaign.h"
 #include "levels/ScenePlan.h"
+#include "platform/RattleLink.h"
 #include "world/Builder.h"
 
 #include <stdexcept>
 
 namespace {
+// The worker needs the shape of a swimming fish to know what a shot hits.
+void describeFish(const rattle::Ticket &level, const std::vector<Box> &poses) {
+    rattle::Writer to(rattle::Request::Fish);
+    to(level.id(), static_cast<unsigned>(poses.size()));
+    for (const Box &pose : poses)
+        to(pose.lo, pose.hi);
+    rattle::Reader::reply(rattle::exchange(to.bytes)).finish();
+}
+
 Scene assemble(const std::filesystem::path &assets, const std::function<void(float)> &progress, int arenaLevel,
                bool smoothCharacters, LevelView view, const Scene *live) {
     AssetCache local;
@@ -41,9 +51,12 @@ Scene assemble(const std::filesystem::path &assets, const std::function<void(flo
     addWallPanels(scene, assets, plan.pictures, cache);
     addSceneryModels(scene, assets, !smoothCharacters, cache);
     // Most of the time goes into the models: their skins are refined and their frames blended.
-    addActors(scene, assets, smoothCharacters, cache, [&](float done) { report(.06f + .84f * done); });
+    const auto fish =
+        addActors(scene, assets, smoothCharacters, cache, [&](float done) { report(.06f + .84f * done); });
     report(.9f);
     scene.twin = plan.twin;
+    if (!fish.empty())
+        describeFish(*scene.twin, fish);
     report(1);
     return scene;
 }
@@ -67,5 +80,4 @@ void loadLevelView(Scene &scene, const std::filesystem::path &assets, const std:
     scene.instances = std::move(next.instances);
     scene.texels = std::move(next.texels);
     scene.twin = std::move(next.twin);
-    scene.fishFrames = std::move(next.fishFrames);
 }

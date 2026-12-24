@@ -157,6 +157,7 @@ fn race_water(to: &mut Canvas, race: Rect, c: Vec3, bridge: f32, arena: bool) {
     water_surface(to, race, surface.y);
     if !arena {
         to.group(motion::PUMP_GATE, 0, still);
+        to.gate = Some(to.barrier());
         to.solid(finish::STRIPE, c.plus(bridge, 0.12, 0.0), vec3(0.30, 2.64, 5.0));
     }
     to.still();

@@ -1,10 +1,9 @@
 #include "levels/ScenePlan.h"
-#include "game/ai/Garrison.h"
+#include "game/Breeds.h"
 #include "levels/Objectives.h"
 #include "platform/RattleLink.h"
 #include "world/Builder.h"
 #include "world/SceneryMotion.h"
-#include "world/Twin.h"
 
 #include <algorithm>
 #include <bit>
@@ -45,9 +44,7 @@ enum class Part {
     Still,
     Box,
     Solid,
-    Wall,
     Block,
-    HiddenWall,
     Tube,
     Quad,
     Triangle,
@@ -63,7 +60,6 @@ enum class Part {
     Emitter,
     Hearth,
     Pool,
-    Ladder,
     Lift,
     Rotor,
     Pod,
@@ -153,11 +149,6 @@ class PartReader {
         b_.box(f, centre, size, solid);
     }
 
-    void block() {
-        const auto [a, b] = vectors<2>();
-        b_.block(a, b);
-    }
-
     void part() {
         switch (const auto kind = static_cast<Part>(word()); kind) {
         case Part::Room:
@@ -168,16 +159,12 @@ class PartReader {
             return b_.group(b_.room);
         case Part::Box:
             return box(false);
-        case Part::Wall:
-            scene_.walls.push_back(scene_.collision.size());
-            return box(true);
         case Part::Solid:
             return box(true);
-        case Part::HiddenWall:
-            scene_.walls.push_back(scene_.collision.size());
-            return block();
-        case Part::Block:
-            return block();
+        case Part::Block: {
+            const auto [a, b] = vectors<2>();
+            return b_.block(a, b);
+        }
         case Part::Tube: {
             const Finish f = finish();
             const auto [a, b] = vectors<2>();
@@ -274,12 +261,9 @@ class PartReader {
             scene_.pools.push_back({b_.room, centre, halfX, halfZ});
             return;
         }
-        case Part::Ladder:
-            scene_.ladders.push_back(vector());
-            return;
         case Part::Lift: {
             const Vec3 base = vector();
-            scene_.lifts.push_back({scene_.collision.size(), base.y, 0, 0, real(), base.x, 0, 0});
+            scene_.lifts.push_back({scene_.collision.size(), base.y, base.x});
             return;
         }
         case Part::Rotor: {
@@ -325,7 +309,7 @@ class PartReader {
 
     // The next pool belongs to the hall, and the next obstacle is its gate.
     void pump() {
-        const auto [centre, control, overlook, lowerCache, first, second, west, east] = vectors<8>();
+        const auto [centre, control, overlook, lowerCache, first, second] = vectors<6>();
         scene_.pump = {.room = b_.room,
                        .centre = centre,
                        .control = control,
@@ -333,8 +317,7 @@ class PartReader {
                        .lowerCache = lowerCache,
                        .firstLanding = first,
                        .secondLanding = second,
-                       .pool = scene_.pools.size(),
-                       .channelExits = {west, east}};
+                       .pool = scene_.pools.size()};
         if (scene_.arenaLevel != levels::Reservoir)
             scene_.pump.gate = scene_.collision.size();
     }
@@ -353,7 +336,7 @@ class PartReader {
 } // namespace
 
 ScenePlan::ScenePlan(int level, int arenaLevel) {
-    const unsigned id = Twin::nextId();
+    const unsigned id = rattle::Ticket::next();
     rattle::Writer to(rattle::Request::Build);
     to(campaignSeed, level + 1, arenaLevel + 1, id);
     for (const Arrival &arrival : kArrivals)
@@ -367,7 +350,7 @@ ScenePlan::ScenePlan(int level, int arenaLevel) {
     std::ranges::for_each(kSpecimenBreeds, build);
     const auto reply = rattle::exchange(to.bytes);
 
-    rattle::Reader from(reply);
+    auto from = rattle::Reader::reply(reply);
     parts_.resize(from.count());
     for (unsigned &word : parts_)
         word = from.word();
@@ -404,7 +387,7 @@ ScenePlan::ScenePlan(int level, int arenaLevel) {
     if (pickups_.size() != pickupCount || patrols_.size() != enemyCount)
         throw std::runtime_error("Level of the wrong size from the Rattle worker");
     from.finish();
-    twin = std::make_shared<const Twin>(id);
+    twin = std::make_shared<const rattle::Ticket>(id);
 }
 
 void ScenePlan::build(Builder &b) const { PartReader(b, parts_).readAll(); }

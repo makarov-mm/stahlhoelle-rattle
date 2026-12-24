@@ -168,14 +168,15 @@ gpu::HudPacket hudPacket(const CameraView &view, const FrameState &state, const 
         const auto at = rig.lamp;
         if ((scene.brokenLights & (1u << level)) && flashes < gpu::kFlashes) {
             const float burn = 1.f + .20f * std::sin(17 * state.time) + .13f * std::sin(29 * state.time);
-            packet.flashes[flashes++] = {{at.x - .67f, at.y + .45f, at.z + .31f, .15f},
-                                         {5.f * burn, 1.4f * burn, .19f * burn, 0}, {}};
+            packet.flashes[flashes++] = {
+                {at.x - .67f, at.y + .45f, at.z + .31f, .15f}, {5.f * burn, 1.4f * burn, .19f * burn, 0}, {.y = 1}};
         }
         if (!(scene.brokenLights & (1u << level)) && !(state.flags & kBlackout)) {
             const float glow = std::sin(state.time * 2.4f) > .88f && std::cos(state.time * 41) < 0 ? .13f : 1.f;
             packet.shaft = {at.x, at.y, at.z, glow};
             if (flashes < gpu::kFlashes)
-                packet.flashes[flashes++] = {{at.x, at.y - .21f, at.z, .22f}, {4 * glow, 6 * glow, 8 * glow, 0}, {}};
+                packet.flashes[flashes++] = {
+                    {at.x, at.y - .21f, at.z, .22f}, {4 * glow, 6 * glow, 8 * glow, 0}, {.y = 1}};
         }
     }
     packet.counts = {rooms, links, static_cast<std::uint32_t>(flashes), state.dead ? 1u : 0u};
@@ -212,6 +213,10 @@ gpu::HudPacket hudPacket(const CameraView &view, const FrameState &state, const 
     packet.prevUp = {view.up.x, view.up.y, view.up.z, 0.f};
     packet.temporal = {0.f, 0.f, static_cast<float>(state.aaMode), 0.f};
     packet.cameraFx = {state.hurtX, state.hurtY, state.dofAperture, state.dofFocus};
+    packet.hit = state.hit;
+    packet.kill = state.kill;
+    packet.bonus = state.bonus;
+    packet.faint = state.faint;
 
     // ---- Ripples: the shader wants the age of each ----
     std::ranges::copy(scene.ripples, packet.ripples);

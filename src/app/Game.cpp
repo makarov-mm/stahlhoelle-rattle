@@ -59,6 +59,7 @@ constexpr float kAnimationHz = 60.f;
 constexpr unsigned kMaxAnimationSteps = static_cast<unsigned>(GameLoop::maxFrameSeconds * kAnimationHz);
 constexpr float kAnimationPeriod = 7200.f; // wrap before time loses sub-frame precision
 constexpr float kTurbineSpeed = 2.25f;     // radians per second
+constexpr float kTriggerMemory = .18f;     // seconds for which a press of the trigger waits for the weapon
 // Hardware frames that must be presented before a GPU and driver count as working with hardware ray tracing.
 constexpr unsigned kProbeFrames = 240;
 
@@ -86,6 +87,8 @@ void run(const Options &opt) {
         settings.uiScale = *opt.captureUiScale;
     if (capture && opt.pt)
         settings.pathTraced = true;
+    if (opt.indirectLight)
+        settings.indirectLight = opt.indirectLight;
     Window window{L"Stahlhölle", opt.width, opt.height, capture, settings.fullscreen};
     // Remembers per GPU and driver whether hardware ray tracing worked; a crash in a previous launch shows up here.
     GpuHealth health(saveDir);
@@ -243,7 +246,7 @@ void run(const Options &opt) {
     auto report = last;
     unsigned count = 0, displayFrames = 0;
     GameLoop loop;
-    float waveClock = 0, stepSplash = 0, pace = 0;
+    float waveClock = 0, stepSplash = 0, triggerMemory = 0;
     int framesPerSecond = 0;
     gpu::vec4 pendingSplash{};
 
@@ -307,12 +310,17 @@ void run(const Options &opt) {
         if (run.active() || scene.arenaLevel >= 0 || !checkpoint || !checkpoint->writable() || !begun ||
             station.complete || station.dead)
             return;
-        if (!checkpoint->requestSave(player, station))
+        if (!checkpoint->requestSave(player, station, scene))
             reportSave(false);
     };
     int savedRoom = sectorAt(player.position());
     auto nextSave = Clock::now() + kAutosaveInterval;
-    while (window.processMessages()) {
+    const auto nextFrame = [&] {
+        if (!window.minimized())
+            render->await(); // before the input is read, so that it is fresh
+        return window.processMessages();
+    };
+    while (nextFrame()) {
         if (checkpoint)
             if (const auto result = checkpoint->pollSave())
                 reportSave(*result);
@@ -383,8 +391,8 @@ void run(const Options &opt) {
                 sound.setMuted(false);
             state.flags = (state.flags & ~kPathTraced) | (settings.pathTraced ? kPathTraced : 0u);
             if (settings.fov != previous.fov || settings.pathTraced != previous.pathTraced ||
-                settings.computeBvh != previous.computeBvh || settings.antiAliasing != previous.antiAliasing ||
-                settings.renderScale != previous.renderScale) {
+                settings.computeBvh != previous.computeBvh || settings.indirectLight != previous.indirectLight ||
+                settings.antiAliasing != previous.antiAliasing || settings.renderScale != previous.renderScale) {
                 render->resetAccumulation();
                 render->resetHistory();
             }
@@ -392,7 +400,7 @@ void run(const Options &opt) {
         };
         const auto resetFrameState = [&] {
             pendingSplash = {};
-            waveClock = stepSplash = pace = 0;
+            waveClock = stepSplash = triggerMemory = 0;
             feedback = {};
             loop = {};
             render->resetAccumulation();
@@ -408,7 +416,7 @@ void run(const Options &opt) {
             resetFrameState();
         };
         const auto startRun = [&](GameType type, int level, unsigned seed) {
-            if (begun && !run.active() && (!checkpoint || !checkpoint->save(player, station))) {
+            if (begun && !run.active() && (!checkpoint || !checkpoint->save(player, station, scene))) {
                 reportSave(false);
                 announce("SAVE FAILED - CAMPAIGN STILL OPEN");
                 mode = Mode::Menu;
@@ -526,7 +534,7 @@ void run(const Options &opt) {
             restoreSlot(SaveSlots::quick);
         } else if (canSave && mode == Mode::Playing && input.quickSave) {
             thumbnail();
-            const bool ok = checkpoint->owned() && slots.write(SaveSlots::quick, player, station);
+            const bool ok = checkpoint->owned() && slots.write(SaveSlots::quick, player, station, scene);
             announce(ok ? "QUICK SAVED" : "QUICK SAVE FAILED");
         } else if (mode == Mode::Slots) {
             if (input.back) {
@@ -553,7 +561,7 @@ void run(const Options &opt) {
                 } else if (slots.occupied(chosen) && !slots.confirm)
                     slots.confirm = true;
                 else {
-                    if (canSave && checkpoint->owned() && slots.write(chosen, player, station)) {
+                    if (canSave && checkpoint->owned() && slots.write(chosen, player, station, scene)) {
                         mode = Mode::Menu;
                         selectMenuItem(MenuAction::Load);
                         announce("GAME SAVED");
@@ -933,8 +941,14 @@ void run(const Options &opt) {
         }
         const Vec3 p = player.position();
         const float moved = length(p - old);
-        // The camera is blended between the last two physics steps.
-        const CameraView playerView = player.view(aspect, loop.interpolation(), settings.tanHalfVerticalFov());
+        // The camera is blended between the last two physics steps, and moves with the body.
+        const CameraView upright = player.view(aspect, loop.interpolation(), settings.tanHalfVerticalFov());
+        bool footstep = false;
+        if (playing && !scene.freezeFx && !station.dead) {
+            station.sway(input.dx, input.dy, dt, player.grounded(), player.verticalSpeed());
+            footstep = feedback.walk(sound, scene, player, station, upright, move.walk, dt);
+        }
+        const CameraView playerView = settings.cameraMotion ? feedback.sway(upright) : upright;
         if (photoMode) {
             controls.fly(photo, scene, station, aspect, dt);
         }
@@ -988,20 +1002,25 @@ void run(const Options &opt) {
         }
         // ---- Combat ---------------------------------------------------------------
         if (playing && !scene.freezeFx) {
-            if (input.weapon && station.select(static_cast<Weapon>(input.weapon - 1)))
+            bool changed = input.weapon && station.select(static_cast<Weapon>(input.weapon - 1));
+            changed |= input.wheel != 0 && station.cycleWeapon(input.wheel);
+            changed |= input.quickSwap && station.quickSwitch();
+            if (changed) {
                 sound.play(Cue::MenuMove);
-            if (input.wheel != 0 && station.cycleWeapon(input.wheel))
-                sound.play(Cue::MenuMove);
-            if (input.quickSwap && station.quickSwitch())
-                sound.play(Cue::MenuMove);
-            station.sway(input.dx, input.dy, dt, player.grounded(), player.verticalSpeed());
+                triggerMemory = 0;
+            }
         }
-        // An automatic weapon fires for as long as the button is held.
-        const bool trigger =
-            playing && mode == Mode::Playing &&
-            (input.fire || (gunOf(station.loadout.weapon).automatic && window.captured() && held(HeldKey::Fire)));
+        // An automatic weapon fires for as long as the button is held. With the others, a press that comes a moment
+        // before the weapon is ready still counts. The click that closes a menu does not.
+        const bool pressed = input.fire && previousMode == Mode::Playing;
+        triggerMemory = pressed ? kTriggerMemory : std::max(0.f, triggerMemory - dt);
+        const bool trigger = playing && mode == Mode::Playing &&
+                             (triggerMemory > 0 || (gunOf(station.loadout.weapon).automatic && window.captured() &&
+                                                    held(HeldKey::Fire)));
         const bool fired = trigger && station.fire(scene, playerView);
         if (fired)
+            triggerMemory = 0;
+        if (playing)
             player.punch(std::exchange(station.recoil, 0.f));
         station.hold(scene, playerView, !photoMode && !cameraCapture);
         const int room = sectorAt(v.eye);
@@ -1106,7 +1125,7 @@ void run(const Options &opt) {
             state.lines = bindings.lines();
             state.prompt = bindings.listening ? "PRESS A KEY    ESC - CANCEL" : "ENTER - REBIND    ESC - BACK";
         }
-        feedback.damageIndicator(state, playerView, photoMode);
+        feedback.present(state, playerView, photoMode);
         state.dofAperture = photoMode ? photo.aperture() : 0.f;
         state.dofFocus = photoMode ? photo.focus : 5.f;
         state.photoSamples = render->samplesPerPixel() + 1u;
@@ -1128,20 +1147,8 @@ void run(const Options &opt) {
                 }
             }
         }
-        sound.ambience(room, sceneryMix);
+        sound.ambience(room, sceneryMix, Acoustics::of(sectors[static_cast<std::size_t>(room)]));
         sound.music(playing ? 1 + station.level() : 0);
-        if (input.jump && playing && !station.dead && !station.complete)
-            sound.play(Cue::Jump);
-        const float stride = std::hypot(p.x - old.x, p.z - old.z);
-        if (playing && !station.dead && stride < 1.5f)
-            pace += stride;
-        const bool footstep = pace > 1.45f;
-        if (footstep) {
-            pace = 0;
-            const auto surface = scene.foot_surface(p);
-            if (surface != StepSurface::Air)
-                sound.play(GameFeedback::stepCue(surface), 0, move.walk ? .24f : 1.f);
-        }
         if (pendingSplash.z > 0 && state.waveSteps)
             sound.play(Cue::Splash);
         for (const PoolSurface &water : scene.pools) {
@@ -1161,7 +1168,9 @@ void run(const Options &opt) {
 
         // ---- Render ----------------------------------------------------------------
         const bool computeTracer = settings.usesComputeBvh(renderCaps());
-        state.flags = (state.flags & ~kComputeBvh) | (computeTracer ? kComputeBvh : 0u);
+        state.flags = (state.flags & ~(kComputeBvh | kRayLight)) | (computeTracer ? kComputeBvh : 0u) |
+                      (settings.usesIndirectLight(renderCaps()) ? kRayLight : 0u);
+        state.seconds = dt;
         FrameState renderState = state;
         if (takePhotoSnapshot)
             renderState.flags |= kHudHidden;

@@ -19,13 +19,15 @@ struct Thumbnail;
 inline constexpr std::uint32_t kPathTraced = 1u << 0, kHelpShown = 1u << 1, kHudHidden = 1u << 2,
                                kMapOverview = 1u << 3, kComputeBvh = 1u << 4, kPhotoBodyShown = 1u << 5,
                                kPhotoHideSelf = 1u << 6, kPhotoHud = 1u << 7, kBlackout = 1u << 8,
-                               kFlashlight = 1u << 9, kLockdown = 1u << 10, kInfected = 1u << 11, kTurning = 1u << 12;
+                               kFlashlight = 1u << 9, kLockdown = 1u << 10, kInfected = 1u << 11, kTurning = 1u << 12,
+                               kRayLight = 1u << 13;
 
 enum class Screen { Game, Menu, About, Ending, Settings };
 
 // Everything about the game that one frame depends on.
 struct FrameState {
     float time{}; // animation clock, seconds; stands still while a path-traced image converges
+    float seconds{}; // since the frame before
     float rotorAngle{}; // turbine
     Vec3 playerEye{}; // target for scenery, independent of the free camera
     int room{}; // sector of the camera
@@ -37,6 +39,9 @@ struct FrameState {
     int framesPerSecond{}; // shown beside the mode; 0 to leave it out
     float hurt{}; // 1 right after a hit, fading to 0
     float hurtX{}, hurtY{}; // screen-space direction toward damage origin; (0,0) when nondirectional
+    float hit{}, kill{}; // 1 right after the player has wounded or killed somebody, fading to 0
+    float bonus{}; // the same after he has picked something up
+    float faint{}; // 0 .. 1: the picture darkens at the rim when the player is close to death
     float dofAperture{}; // thin-lens aperture radius in metres; 0 disables depth of field
     float dofFocus = 5.f; // focal plane distance in metres
     std::uint32_t photoSamples{}; // accumulated samples per pixel shown in Photo Mode

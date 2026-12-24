@@ -15,20 +15,10 @@ void GameSession::reset(Scene &scene) {
     scene.setPumpDepth(0);
     scene.setPour(0);
 
-    for (Scene::Lift &platform : scene.lifts) {
-        auto &[lo, hi] = scene.collision[platform.collider];
-        lo.x -= platform.shift;
-        hi.x -= platform.shift;
-        lo.y -= platform.offset;
-        hi.y -= platform.offset;
-        platform.offset = platform.delta = platform.shift = platform.stepX = 0;
-    }
-
-    for (std::size_t i = 0; i < doors.size(); ++i) {
-        Box &panel = scene.collision[scene.doorColliders[i]];
-        panel.lo.y = doors[i].base;
-        panel.hi.y = panel.lo.y + doorHeight;
-    }
+    for (Scene::Lift &platform : scene.lifts)
+        scene.moveLift(platform, 0, 0);
+    for (std::size_t i = 0; i < doors.size(); ++i)
+        scene.raiseDoor(i, 0);
     scene.exhibits = {};
     scene.ripples = {};
     scene.rippleHead = 0;
@@ -47,7 +37,7 @@ void GameSession::start(Scene &scene, Modifier modifier) {
     run.begin(station, scene, modifier);
 
     if (run.arena())
-        station.match.emplace(scene, run.stage, run.seed, run.type == GameType::Infection, arenaRules);
+        station.startMatch(scene, run.stage, run.seed, run.type == GameType::Infection, arenaRules);
 
     const auto &arrival = kArrivals[run.stage];
     station.tick(scene, arrival.feet, 0);

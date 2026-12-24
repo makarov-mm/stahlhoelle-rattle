@@ -1,0 +1,76 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// The glow around bright things. The picture is halved again and again, and the small pictures are then blurred back
+// into the larger ones, so that a lamp has a tight halo and a wide faint one. The alpha channel carries the mean
+// brightness of the picture, to which the exposure adapts.
+#include "shared.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=kBindingHud) readonly buffer HudStatus {HudPacket hud;};
+layout(push_constant) uniform Inputs {FrameConstants frame;};
+layout(set=0,binding=kBindingAccumulation,rgba32f) uniform readonly image2D hdr;
+layout(set=0,binding=kBindingGlowIn) uniform sampler2D glowIn;
+layout(set=0,binding=kBindingGlowOut,rgba16f) uniform image2D glowOut;
+#include "glow.glsl"
+
+float luma(vec3 c) {return dot(c,vec3(.2126,.7152,.0722));}
+// Only what is brighter than a lit wall glows, with a soft start.
+vec3 excess(vec3 c) {
+    float peak=max(c.r,max(c.g,c.b)),over=clamp(peak-.55,0.,1.1);
+    return c*max(over*over/2.2,peak-1.1)/max(peak,1e-4);
+}
+vec4 from(int level,vec2 at) {return textureLod(glowIn,glowPoint(level,at),0.);}
+
+void main() {
+    ivec2 trace=imageSize(hdr);
+    glowTrace=trace;
+    glowTexel=1./vec2(imageSize(glowOut));
+    int pass=int(frame.counters.z),last=int(kGlowLevels)-1;
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(pass==2*last+1) {
+        // Adapt to the picture as the eye does, within limits: slowly, and at once after a cut.
+        if(p!=ivec2(0))return;
+        ivec4 r=glowRegion(last);
+        float sum=0.,weights=0.;
+        for(int y=0;y<r.w;y++)for(int x=0;x<r.z;x++) {
+            vec2 off=(vec2(x,y)+.5)/vec2(r.zw)-.5;
+            float w=1.-1.2*dot(off,off);
+            sum+=w*imageLoad(glowOut,r.xy+ivec2(x,y)).a;
+            weights+=w;
+        }
+        ivec2 cell=imageSize(glowOut)-1;
+        float target=sum/weights,former=clamp(imageLoad(glowOut,cell).a,-9.,4.);
+        imageStore(glowOut,cell,vec4(0,0,0,mix(former,target,hud.lighting.y)));
+        return;
+    }
+    int level=pass<=last?pass:2*last-pass;
+    ivec4 r=glowRegion(level);
+    if(any(greaterThanEqual(p,r.zw)))return;
+    vec4 result=vec4(0);
+    if(pass==0) {
+        // Weigh bright pixels down, or a glint of one pixel would flicker as a blob. What counts as bright depends on
+        // what the eye has adapted to.
+        float weights=0.,mean=0.,open=iris(imageLoad(glowOut,imageSize(glowOut)-1).a);
+        for(int y=0;y<4;y++)for(int x=0;x<4;x++) {
+            vec3 c=imageLoad(hdr,clamp(2*p+ivec2(x,y)-1,ivec2(0),trace-1)).rgb;
+            // A single odd pixel would otherwise spread over the whole picture.
+            c=any(isnan(c))?vec3(0):clamp(c,vec3(0),vec3(64));
+            float l=luma(c),w=((x==1||x==2)?3.:1.)*((y==1||y==2)?3.:1.);
+            mean+=w*log2(clamp(l,.004,8.));
+            w/=1.+.6*l;
+            result.rgb+=w*excess(c*open)/open;
+            weights+=w;
+        }
+        result=vec4(result.rgb/weights,mean/64.);
+    } else if(pass<=last) {
+        vec2 at=2.*(vec2(p)+.5);
+        for(int k=0;k<4;k++)result+=.25*from(level-1,at+vec2(k&1,k>>1)*2.-1.);
+    } else {
+        // A tent of three by three taps over the next smaller picture.
+        vec2 at=.5*(vec2(p)+.5);
+        for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
+            result+=from(level+1,at+vec2(x,y))*((x==0?2.:1.)*(y==0?2.:1.)/16.);
+        vec4 own=imageLoad(glowOut,r.xy+p);
+        result=vec4(own.rgb+result.rgb*.86,own.a);
+    }
+    imageStore(glowOut,r.xy+p,result);
+}

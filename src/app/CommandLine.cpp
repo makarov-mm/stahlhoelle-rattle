@@ -16,8 +16,8 @@
 namespace {
 constexpr long kMaxCaptureFrames = 8192;
 const std::string kUsage =
-    std::format("Use --capture FILE.bmp [--level 1..{}] [--seed N] [--pt] [--compute] [--frames "
-                "N] [--benchmark] [--clean] [--menu main|pause|modes|records|settings|calendar|controls] [--language "
+    std::format("Use --capture FILE.bmp [--level 1..{}] [--seed N] [--pt] [--compute] [--indirect on|off] "
+                "[--frames N] [--benchmark] [--clean] [--menu main|pause|modes|records|settings|calendar|controls] [--language "
                 "en|ru|de|fr|it|es|uk|pl] [--ui-scale 75..150] [--size W H] "
                 "[--camera X Y Z YAW PITCH FOV] or --check-campaign or "
                 "--check-deathmatch",
@@ -55,6 +55,11 @@ Options parseOptions(std::span<const wchar_t *const> args) {
             if (*end || percent < 75 || percent > 150)
                 throw std::runtime_error(kUsage);
             opts.captureUiScale = static_cast<int>(percent);
+        } else if (arg == L"--indirect" && hasValue) {
+            const std::wstring_view choice = args[++i];
+            if (choice != L"on" && choice != L"off")
+                throw std::runtime_error(kUsage);
+            opts.indirectLight = choice == L"on";
         } else if (arg == L"--menu" && hasValue) {
             const std::wstring_view page = args[++i];
             if (page == L"main")

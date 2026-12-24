@@ -9,10 +9,11 @@ layout(set=0,binding=kBindingAccumulation,rgba32f) uniform readonly image2D hdr;
 layout(set=0,binding=kBindingOutput,rgba8) uniform writeonly image2D outputImage;
 layout(set=0,binding=kBindingHistoryIn) uniform sampler2D historyIn;
 layout(set=0,binding=kBindingHistoryOut,rgba16f) uniform writeonly image2D historyOut;
+layout(set=0,binding=kBindingGlowIn) uniform sampler2D glowIn;
+#include "glow.glsl"
 #include "hud.glsl"
 
 vec3 hdrAt(ivec2 p,ivec2 size) {return imageLoad(hdr,clamp(p,ivec2(0),size-1)).rgb;}
-vec3 bright(ivec2 p,ivec2 size) {return max(vec3(0),hdrAt(p,size)-.82);}
 vec3 hdrLinear(vec2 p,ivec2 size) {
     ivec2 i=ivec2(floor(p)); vec2 f=fract(p);
     return mix(mix(hdrAt(i,size),hdrAt(i+ivec2(1,0),size),f.x),
@@ -243,6 +244,19 @@ vec3 resolveTemporal(ivec2 outPixel,ivec2 outSize,ivec2 traceSize,out vec3 resol
 
 // Narkowicz ACES fit shared by the RT / PT editor's display passes.
 vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+// The look of the film: shadows sink towards black and turn cool, lights turn warm, and what does not glare gains colour.
+vec3 develop(vec3 x) {
+    const vec3 luma=vec3(.2126,.7152,.0722);
+    float l=max(dot(x,luma),1e-5),toe=min(1.,pow(l/.45,.32));
+    l*=toe;
+    x=max(mix(vec3(l),x*toe,1.+.15/(1.+2.*l*l)),vec3(0.));
+    // The curve alone turns a bright pure orange into yellow; keep some of the hue, so that fire stays fire.
+    float peak=max(max(x.r,x.g),max(x.b,1e-5)),pure=1.-min(min(x.r,x.g),x.b)/peak;
+    vec3 c=mix(aces(x),x/peak*aces(vec3(peak)),.3*smoothstep(.72,.97,pure));
+    float t=dot(c,luma);
+    c+=.065*((1.-t)*(1.-t)*t*vec3(-.5,.05,.7)+t*t*(1.-t)*vec3(.8,.15,-.9));
+    return clamp(c,0.,1.);
+}
 
 void main(){
     ivec2 p=ivec2(gl_GlobalInvocationID.xy), outSize=imageSize(outputImage), traceSize=imageSize(hdr);
@@ -252,15 +266,11 @@ void main(){
     vec2 lowPos=uv*vec2(traceSize);
     ivec2 lowPixel=clamp(ivec2(floor(lowPos)),ivec2(0),traceSize-1);
 
-    vec3 bloom=vec3(0.);
-    for(int ring=0;ring<3;ring++) {
-        for(int i=0;i<8;i++){
-            float phi=float(i)*.785398+float(ring)*.37;
-            float radius=(ring==0?2.:ring==1?5.:11.)*float(traceSize.y)/720.;
-            bloom+=bright(lowPixel+ivec2(round(vec2(cos(phi),sin(phi))*radius)),traceSize)*
-                   (ring==0?.060:ring==1?.035:.019);
-        }
-    }
+    glowTrace=traceSize;
+    glowTexel=1./vec2(textureSize(glowIn,0));
+    float open=iris(texelFetch(glowIn,textureSize(glowIn,0)-1,0).a),adapted=1.2*open;
+    vec3 bloom=textureLod(glowIn,glowPoint(0,.5*lowPos),0.).rgb*.54;
+    bloom/=1.+.53*open*dot(bloom,vec3(.2126,.7152,.0722)); // or a bright wall would drown in its own glow
 
     bool pt=(frame.state.x&1u)!=0u;
     vec3 hdrPixel;
@@ -290,10 +300,11 @@ void main(){
     imageStore(historyOut,p,vec4(historyWrite,1.));
 
     // Apply after temporal filtering so off-screen occluders do not trail into history.
-    if(!pt && hud.cameraFx.z<=0.)hdrPixel*=contactShade(lowPixel,traceSize);
+    // Traced light from the surroundings has the shade of corners in it.
+    if(!pt && hud.cameraFx.z<=0. && (frame.state.x&8192u)==0u)hdrPixel*=contactShade(lowPixel,traceSize);
     vec2 centered=uv-.5;
-    float vignette=1.-.32*dot(centered,centered);
-    float exposure=.81*(frame.state.y>0u?float(frame.state.y)*.01:1.);
+    float vignette=1.-.5*dot(centered,centered);
+    float exposure=.81*adapted*(frame.state.y>0u?float(frame.state.y)*.01:1.);
     if((frame.state.x&256u)!=0u) {
         float distanceToSurface=abs(imageLoad(guide,lowPixel).w);
         vec2 lens=centered*vec2(float(outSize.x)/float(outSize.y),1.);
@@ -320,7 +331,10 @@ void main(){
         float band=1.-smoothstep(.015,.05,abs(fract(world.y*.8-frame.effects.x)-.5));
         hdrPixel+=vec3(.02,1.4,1.15)*glow*(.5+band);
     }
-    vec3 c=pow(aces((hdrPixel+bloom*.35)*exposure*vignette),vec3(1./2.2));
+    vec3 light=(hdrPixel+bloom*.35)*exposure*vignette;
+    // Half a step of noise hides the steps between the shades of a dark wall.
+    float grain=fract(52.9829189*fract(dot(vec2(p),vec2(.06711056,.00583715))))-.5;
+    vec3 c=pow(develop(light),vec3(1./2.2))+grain/255.;
     c=overlay(c,vec2(p),vec2(outSize));
     imageStore(outputImage,p,vec4(c,1));
 }

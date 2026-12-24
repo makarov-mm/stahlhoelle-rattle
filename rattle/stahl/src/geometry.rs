@@ -16,6 +16,17 @@ pub fn high(a: f32, b: f32) -> f32 {
     if a < b { b } else { a }
 }
 
+/// The nearest number that is neither below one limit nor above the other.
+pub fn between(a: f32, least: f32, most: f32) -> f32 {
+    if a < least {
+        least
+    } else if most < a {
+        most
+    } else {
+        a
+    }
+}
+
 fn apart(a: f32, b: f32) -> f32 {
     if a < b { b - a } else { a - b }
 }
@@ -43,6 +54,10 @@ pub fn cos(a: f32) -> f32 {
     (a as f64).cos() as f32
 }
 
+pub fn exp(a: f32) -> f32 {
+    (a as f64).exp() as f32
+}
+
 /// The direction from the origin to (x, y).
 pub fn atan2(y: f32, x: f32) -> f32 {
     (y as f64).atan2(x as f64) as f32
@@ -60,7 +75,7 @@ pub fn hypot(a: f32, b: f32) -> f32 {
     (a * a + b * b).sqrt() as f32
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Vec3 {
     pub x: f32,
     pub y: f32,
@@ -117,7 +132,7 @@ pub fn flat(v: Vec3) -> f32 {
 }
 
 /// A box that blocks the way.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Obstacle {
     pub lo: Vec3,
     pub hi: Vec3,

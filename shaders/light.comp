@@ -1,0 +1,178 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Smooths the light that the tracer samples with a ray or two per pixel: what the surroundings throw back on the
+// first surface, and what the haze before it scatters. Pass 0 gathers the samples of many frames, the next ones blur
+// along the surface with ever wider steps, and the last of them adds the result to the picture.
+#include "shared.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,set=0,binding=kBindingHud) readonly buffer HudStatus {HudPacket hud;};
+layout(push_constant) uniform Inputs {FrameConstants frame;};
+layout(set=0,binding=kBindingGuide,rgba32f) uniform readonly image2D guide;
+layout(set=0,binding=kBindingAccumulation,rgba32f) uniform image2D hdr;
+layout(set=0,binding=kBindingLight,rgba16f) uniform image2DArray light;
+
+const float kSteady=32.,kMoving=10.,kHeld=8.; // the most frames gathered on the world, on actors and on the weapon
+const float kHazeFrames=14.;
+ivec2 extent;
+
+vec4 load(ivec2 p,uint layer) {return imageLoad(light,ivec3(p,int(layer)));}
+void store(ivec2 p,uint layer,vec4 value) {imageStore(light,ivec3(p,int(layer)),value);}
+float luma(vec3 c) {return dot(c,vec3(.2126,.7152,.0722));}
+bool outside(ivec2 p) {return any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,extent));}
+vec2 foldNormal(vec3 n) {
+    n/=abs(n.x)+abs(n.y)+abs(n.z);
+    return n.z>=0.?n.xy:(1.-abs(n.yx))*vec2(n.x>=0.?1.:-1.,n.y>=0.?1.:-1.);
+}
+vec3 unfoldNormal(vec2 f) {
+    vec3 n=vec3(f,1.-abs(f.x)-abs(f.y));
+    float t=max(-n.z,0.);
+    n.xy+=vec2(n.x>=0.?-t:t,n.y>=0.?-t:t);
+    return normalize(n);
+}
+vec3 rayThrough(ivec2 p) {
+    vec2 ndc=(vec2(p)+.5)*2./vec2(extent)-1.;
+    return normalize(frame.forward.xyz+ndc.x*frame.right.xyz-ndc.y*frame.up.xyz);
+}
+vec3 formerRay(ivec2 p) {
+    vec2 ndc=(vec2(p)+.5)*2./vec2(extent)-1.;
+    return normalize(hud.prevForward.xyz+ndc.x*hud.prevRight.xyz-ndc.y*hud.prevUp.xyz);
+}
+// Where the last frame showed a point, given from its eye, in pixels between their centres.
+vec2 formerPixel(vec3 rel) {
+    float depth=dot(rel,hud.prevForward.xyz);
+    if(depth<1e-4)return vec2(-9.);
+    vec2 ndc=vec2(dot(rel,hud.prevRight.xyz)/dot(hud.prevRight.xyz,hud.prevRight.xyz),
+                 -dot(rel,hud.prevUp.xyz)/dot(hud.prevUp.xyz,hud.prevUp.xyz))/depth;
+    return (ndc*.5+.5)*vec2(extent)-.5;
+}
+
+void gather(ivec2 p) {
+    uint now=frame.counters.y&1u,then=1u-now;
+    bool known=hud.lighting.x>.5;
+    vec4 surface=imageLoad(guide,p);
+    float size=length(surface.xyz),t=abs(surface.w);
+    vec3 ray=rayThrough(p),step_=frame.eye.xyz-hud.prevEye.xyz;
+
+    // ---- Light on the first surface: its mean and the mean of its square, which tells how noisy it still is ----
+    float frames=0.;
+    vec4 mean=vec4(0);
+    vec2 facing=vec2(0);
+    if(surface.w>0. && size>0.) {
+        vec3 n=surface.xyz/size;
+        bool held=size>1.5,moving=size<.75;
+        facing=foldNormal(n);
+        vec3 sampled=load(p,kLightRaw).rgb;
+        float l=luma(sampled);
+        mean=vec4(sampled,l*l);
+        frames=1.;
+        if(known) {
+            vec3 at=ray*t+step_;
+            vec2 was=held?vec2(p):formerPixel(at);
+            ivec2 corner=ivec2(floor(was));
+            vec2 f=was-vec2(corner);
+            vec4 sum=vec4(0);
+            float weights=0.,held_=0.;
+            for(int k=0;k<4;k++) {
+                ivec2 q=corner+ivec2(k&1,k>>1);
+                if(outside(q))continue;
+                vec4 past=load(q,kSurfaceHistory+then);
+                if(past.w<1.)continue;
+                bool same=held?abs(past.z-t)<.08:
+                          abs(dot(n,formerRay(q)*past.z-at))<.012+.012*t && dot(n,unfoldNormal(past.xy))>.85;
+                if(!same)continue;
+                float w=((k&1)!=0?f.x:1.-f.x)*((k>>1)!=0?f.y:1.-f.y);
+                sum+=w*load(q,kLightHistory+then);
+                held_+=w*past.w;
+                weights+=w;
+            }
+            if(weights>.01) {
+                frames=min(held_/weights+1.,held?kHeld:moving?kMoving:kSteady);
+                mean=mix(sum/weights,mean,1./frames);
+            }
+        }
+    }
+    store(p,kSurfaceHistory+now,vec4(facing,t,frames));
+    store(p,kLightHistory+now,mean);
+
+    // ---- Light in the haze: it has no surface of its own, only the distance where most of it comes from ----
+    vec4 haze=load(p,kHazeRaw);
+    if(known) {
+        float away=load(p,kHazeHistory+then).w;
+        vec2 was=formerPixel(ray*(away>0.?away:haze.w)+step_);
+        ivec2 corner=ivec2(floor(was));
+        vec2 f=was-vec2(corner);
+        if(!outside(corner) && !outside(corner+1)) {
+            vec4 past=mix(mix(load(corner,kHazeHistory+then),load(corner+ivec2(1,0),kHazeHistory+then),f.x),
+                          mix(load(corner+ivec2(0,1),kHazeHistory+then),load(corner+ivec2(1),kHazeHistory+then),f.x),f.y);
+            // A wall that has come nearer hides the haze behind it.
+            float before=load(ivec2(round(was)),kSurfaceHistory+then).z;
+            float changed=abs(before-t)/(1.+min(before,t));
+            haze=mix(past,haze,max(1./kHazeFrames,min(1.,.8*changed)));
+        }
+    }
+    store(p,kHazeHistory+now,haze);
+}
+
+// Light of a pixel that may be blended into its neighbours, with the variance of its luminance.
+vec4 noisy(ivec2 q,uint source,float frames) {
+    vec4 c=load(q,source);
+    if(source<kLightHistory)return c;
+    float l=luma(c.rgb);
+    // Until a few frames have been gathered the spread of the samples is not known: take it to be large.
+    return vec4(c.rgb,frames<5.?4.*(l*l+.05)/frames:max(0.,c.w-l*l)/frames);
+}
+
+void smoothOut(ivec2 p,uint pass) {
+    uint now=frame.counters.y&1u;
+    uint source=pass==1u?kLightHistory+now:(pass&1u)==0u?kLightScratch:kLightRaw;
+    uint air=pass==1u?kHazeHistory+now:(pass&1u)==0u?kHazeScratch:kHazeRaw;
+    int reach=1<<(pass-1u);
+    vec4 here=load(p,kSurfaceHistory+now);
+    vec3 n=unfoldNormal(here.xy),at=rayThrough(p)*here.z;
+    bool lit=here.w>=1.;
+    vec4 centre=lit?noisy(p,source,here.w):vec4(0);
+    float level=luma(centre.rgb),tolerance=1./(3.6*sqrt(max(centre.w,0.))+.012+.03*level);
+    float flat_=1./(.010+.008*here.z*float(reach));
+    vec3 light_=.25*centre.rgb,haze=.25*load(p,air).rgb;
+    float variance=.0625*centre.w,weights=.25,hazeWeights=.25;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        if(x==0 && y==0)continue;
+        ivec2 q=p+ivec2(x,y)*reach;
+        if(outside(q))continue;
+        float w=x==0||y==0?.125:.0625;
+        vec4 there=load(q,kSurfaceHistory+now);
+        float depth=abs(there.z-here.z)/(1.+min(there.z,here.z));
+        float hazeWeight=w*exp2(-7.*depth);
+        haze+=hazeWeight*load(q,air).rgb;
+        hazeWeights+=hazeWeight;
+        if(!lit || there.w<1.)continue;
+        float slant=max(0.,dot(n,unfoldNormal(there.xy)));
+        slant*=slant;slant*=slant;slant*=slant;slant*=slant;
+        w*=slant*max(0.,1.-abs(dot(n,rayThrough(q)*there.z-at))*flat_);
+        if(w<=0.)continue;
+        vec4 c=noisy(q,source,there.w);
+        w*=exp(-abs(luma(c.rgb)-level)*tolerance);
+        light_+=w*c.rgb;
+        variance+=w*w*c.w;
+        weights+=w;
+    }
+    light_/=weights;
+    haze/=hazeWeights;
+    variance/=weights*weights;
+    if(pass+1u<kLightPasses) {
+        store(p,(pass&1u)!=0u?kLightScratch:kLightRaw,vec4(light_,variance));
+        store(p,(pass&1u)!=0u?kHazeScratch:kHazeRaw,vec4(haze,0.));
+        return;
+    }
+    vec4 picture=imageLoad(hdr,p);
+    imageStore(hdr,p,vec4(picture.rgb+light_*load(p,kLightShare).rgb+haze,picture.a));
+}
+
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    extent=imageSize(hdr);
+    if(outside(p))return;
+    uint pass=frame.counters.z;
+    if(pass==0u)gather(p);
+    else smoothOut(p,pass);
+}

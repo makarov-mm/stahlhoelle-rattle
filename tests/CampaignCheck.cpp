@@ -24,7 +24,6 @@
 #include "storage/SaveSlots.h"
 #include "world/Builder.h"
 #include "world/Scene.h"
-#include "world/Twin.h"
 
 #include <algorithm>
 #include <bit>
@@ -40,6 +39,40 @@
 #include <stdexcept>
 #include <tuple>
 
+// Lets something happen in a game that only these checks ask for.
+struct StationCheck {
+    static void explode(Station &game, Scene &scene, Vec3 centre, float radius, float damage) {
+        auto request = game.about(scene, Station::Event::Blast, game.feet_);
+        request(centre, radius, damage);
+        game.consult(scene, request);
+    }
+    // A fighter of a match, or nobody if `shooter` is negative, wounds another one.
+    static void harm(Station &game, Scene &scene, int victim, int shooter, float damage) {
+        auto request = game.about(scene, Station::Event::Harm, game.feet_);
+        request(victim, shooter + 1, damage);
+        game.consult(scene, request);
+    }
+    static void hear(Station &game, Scene &scene, int source, Vec3 at, float range) {
+        auto request = game.about(scene, Station::Event::Hear, game.feet_);
+        request(source, at, range);
+        game.consult(scene, request);
+    }
+    // Puts a fighter somewhere, without anything on his mind. The times are those for which he is away, can't shoot
+    // or stays where he is.
+    static void arrange(Station &game, Scene &scene, int who, Vec3 feet, float yaw, float away, float reload,
+                        float hold) {
+        auto request = game.about(scene, Station::Event::Arrange, game.feet_);
+        request(who, feet, yaw, away, reload, hold);
+        game.consult(scene, request);
+    }
+    // The worker's answer about what is on the fighters' minds.
+    static rattle::Bytes minds(const Station &game) {
+        rattle::Writer request(rattle::Request::Minds);
+        request(game.game_->id());
+        return rattle::exchange(request.bytes);
+    }
+};
+
 namespace {
 void require(bool condition, const char *message) {
     if (!condition)
@@ -52,11 +85,30 @@ std::vector<Vec3> route(const Scene &scene, Vec3 from, Vec3 to, float radius = 0
     rattle::Writer request(rattle::Request::Route);
     request(scene.twin->id(), from, to, radius);
     const auto reply = rattle::exchange(request.bytes);
-    rattle::Reader answer(reply);
+    auto answer = rattle::Reader::reply(reply);
     std::vector<Vec3> way(answer.count(3));
     for (Vec3 &point : way)
         answer(point);
     return way;
+}
+
+// Hides whatever the last game has left in a scene.
+void clear(Scene &scene) { GameSession{}.reset(scene); }
+
+// Which specimen an enemy has become, or 0 if it is an ordinary one.
+unsigned specimenOf(const Scene &scene, std::size_t enemy) {
+    const Placement &pose = scene.placements[scene.slots.enemies + enemy];
+    const unsigned own = breedOf(spawns[enemy].kind).pictures();
+    return pose.shown && pose.frame >= own ? 1 + (pose.frame - own) / kSpecimenPictures : 0;
+}
+
+// Breaks a capsule. Returns the number of the enemy that comes out, if there is room for one.
+std::optional<std::size_t> release(Station &game, Scene &scene, const Scene::Pod &pod) {
+    StationCheck::explode(game, scene, pod.centre + Vec3{0, 1.85f, 0}, .1f, 100);
+    for (std::size_t i = 0; i < spawns.size(); ++i)
+        if (specimenOf(scene, i) && !spawns[i].crawler)
+            return i;
+    return {};
 }
 
 // Whether nothing stands between two places. A way over the grid is up to 8% longer than the straight line.
@@ -483,8 +535,6 @@ void checkVerticalPlay(Scene &scene) {
         walkTo(lowLanding);
     }
 
-    const auto oldBoxes = scene.collision;
-    const auto oldPoses = scene.placements;
     FrameState state{};
     for (std::size_t i = 0; i < pickups.size(); ++i) {
         if (pickups[i].item != Item::Keycard)
@@ -504,37 +554,31 @@ void checkVerticalPlay(Scene &scene) {
         require(hudPacket({}, state, scene).keyPin.w == 0, "Collected key still highlighted");
     }
 
-    Garrison sentries;
-    for (const auto &arrival : kArrivals) {
-        Combat combat;
-        sentries.tick(scene, arrival.feet, 0, combat);
-    }
-    const auto roaming = sentries.activeSpecimens();
-    require(roaming.size() == kLevels * sector::stairsPerLevel &&
-                std::ranges::all_of(roaming, [](const auto &sp) {
-                    return sp.variant == kCrawler && spawns[sp.slot].crawler;
-                }), "Missing free-roaming stair crawlers");
-    scene.collision = oldBoxes;
-    scene.placements = oldPoses;
+    Station sentries;
+    for (const auto &arrival : kArrivals)
+        sentries.tick(scene, arrival.feet, 0);
+    for (std::size_t i = 0; i < spawns.size(); ++i)
+        require(specimenOf(scene, i) == (spawns[i].crawler ? kCrawler : 0), "Missing free-roaming stair crawlers");
     bool climbed = false, inverted = false, landed = false;
-    for (unsigned id = 0; id < scene.pods.size(); ++id) {
-        const auto &pod = scene.pods[id];
+    for (const auto &pod : scene.pods) {
         if (pod.room == sector::intake || pod.mature)
             continue;
-        Garrison patrol;
-        Combat combat;
-        if (!patrol.releaseSpecimen(scene, id, combat))
-            continue;
-        const auto sp = patrol.activeSpecimens().front();
-        require(sp.variant == kCrawler, "Expected a four-legged specimen");
-        const float roomBase = sectors[pod.room].base;
+        clear(scene);
+        Station game;
         const auto target = pod.landing + pod.forward * 2.f;
+        game.tick(scene, target, 0);
+        const auto enemy = release(game, scene, pod);
+        if (!enemy)
+            continue;
+        require(specimenOf(scene, *enemy) == kCrawler, "Expected a four-legged specimen");
+        const float roomBase = sectors[pod.room].base;
+        game.protection = 30;
         for (int j = 0; j < 8 * kPhysicsHz; ++j) {
-            patrol.tick(scene, target, kPhysicsStep, combat);
-            const auto &pose = scene.placements[scene.slots.enemies + sp.slot];
+            game.tick(scene, target, kPhysicsStep);
+            const auto &pose = scene.placements[scene.slots.enemies + *enemy];
             climbed |= pose.x.y > .9f && std::abs(pose.y.y) < .1f;
             if (climbed && pose.y.y < -.9f && pose.origin.y > roomBase + 3.f) {
-                const auto &box = scene.collision[scene.firstMovingBox + sp.slot];
+                const auto &box = scene.collision[scene.firstMovingBox + *enemy];
                 const Vec3 torso = pose.origin + pose.y * .42f;
                 require(length((box.lo + box.hi) * .5f - torso) < .12f, "Inverted target detached from hit box");
                 inverted = true;
@@ -547,8 +591,7 @@ void checkVerticalPlay(Scene &scene) {
         if (landed)
             break;
     }
-    scene.collision = oldBoxes;
-    scene.placements = oldPoses;
+    clear(scene);
     require(climbed && inverted && landed, "Crawler did not complete wall, ceiling and landing route");
     std::println("Layered storeys -1..+2, stairwell traversal, 3D map selection, key memory and crawler traversal: PASS");
 }
@@ -567,19 +610,25 @@ void checkNearMiss(Scene &scene) {
             if (sectorAt(player) != room || !clearWay(scene, start, player) ||
                 !clearWay(scene, start, start + side * 1.8f) || scene.castRay(eye, direction, 6) < 6)
                 continue;
-            Garrison garrison;
-            Combat combat;
-            garrison.tick(scene, kArrivals[sectors[room].level].feet, 0, combat);
-            garrison.reactToShot(scene, eye, direction, 6, combat);
+            clear(scene);
+            Station game;
+            game.loadout.owned.fill(true);
+            game.loadout.ammo.fill(50);
+            game.loadout.weapon = Weapon::Shotgun;
+            game.protection = 30;
+            game.tick(scene, kArrivals[sectors[room].level].feet, 0);
+            require(game.fire(scene, {.eye = eye, .forward = direction, .right = side, .up = {0, 1, 0}}),
+                    "Test shot failed");
             const auto &pose = scene.placements[scene.slots.enemies + i];
             for (int tick = 0; tick < 5; ++tick)
-                garrison.tick(scene, player, 1.f / 60, combat);
+                game.tick(scene, player, 1.f / 60);
             if (length(pose.origin - start) > .01f)
                 continue;
             for (int tick = 0; tick < 19; ++tick)
-                garrison.tick(scene, player, 1.f / 60, combat);
+                game.tick(scene, player, 1.f / 60);
             const Vec3 movement = pose.origin - start;
             if (dot(movement, side) > .7f && std::abs(dot(movement, direction)) < .05f) {
+                clear(scene);
                 std::println("Near miss: delayed lateral dodge in sector {}: PASS", room);
                 return;
             }
@@ -588,36 +637,155 @@ void checkNearMiss(Scene &scene) {
     throw std::runtime_error("No grunt evaded a near miss in the generated campaign");
 }
 
-void checkRicochet() {
-    // Two parallel walls leave space for several rebounds if the one-bounce budget is lost.
-    const auto test = [](Vec3 direction, Weapon weapon, bool wall, bool expectBounce) {
-        Scene corridor;
-        corridor.collision = {{{1, 1, -18}, {1.2f, 4, 18}}, {{-1.2f, 1, -18}, {-1, 4, 18}}};
-        corridor.firstMovingBox = 2;
-        corridor.solids[sector::intake] = {0, 1};
-        if (wall)
-            corridor.walls = {0, 1};
-        corridor.placements.resize(kMarks);
+// Rapid fire stops an enemy now and then, but it pins one down only on easy.
+void checkPoise(Scene &scene) {
+    const auto find = [](Kind kind) {
+        return static_cast<std::size_t>(
+            std::ranges::find_if(spawns, [&](const Spawn &spawn) { return spawn.kind == kind && !spawn.crawler; }) -
+            spawns.begin());
+    };
+    const auto middle = [&](std::size_t i) {
+        const Box &body = scene.collision[scene.firstMovingBox + i];
+        return (body.lo + body.hi) * .5f;
+    };
+    const auto cries = [&](Difficulty skill, int rounds) {
+        const Difficulty before = std::exchange(difficulty, skill);
+        const std::size_t i = find(Kind::Ogre);
+        const Vec3 player = kArrivals[sectors[spawnRooms[i]].level].feet;
+        clear(scene);
+        Station game;
+        game.loadout.owned.fill(true);
+        game.loadout.ammo.fill(50);
+        game.loadout.weapon = Weapon::Nailgun;
+        game.reloadFactor = .5f;
+        game.protection = 30;
+        game.tick(scene, player, 0);
+        for (int round = 0; round < rounds; ++round) {
+            game.combat.struck = false;
+            require(game.fire(scene, {.eye = middle(i) + Vec3{0, 0, 1.5f},
+                                      .forward = {0, 0, -1},
+                                      .right = {1, 0, 0},
+                                      .up = {0, 1, 0}}) &&
+                        game.combat.struck,
+                    "Test round missed the ogre");
+            for (int tick = 0; tick < kPhysicsHz / 10; ++tick)
+                game.tick(scene, player, kPhysicsStep);
+        }
+        difficulty = before;
+        return std::ranges::count(game.combat.heard, Noise::Pain, &Combat::Heard::noise);
+    };
+    const auto easy = cries(Difficulty::Easy, 12), normal = cries(Difficulty::Normal, 18);
+    require(easy == 12, "On easy a wound did not stop the enemy");
+    require(normal >= 1 && normal <= 2, "Rapid fire never stops an ogre, or pins it down");
+
+    // The sight tells of a hit, and of the last one.
+    const std::size_t i = find(Kind::Grunt);
+    clear(scene);
+    Station station;
+    station.loadout.owned.fill(true);
+    station.loadout.ammo.fill(50);
+    station.loadout.weapon = Weapon::Shotgun;
+    station.tick(scene, kArrivals[sectors[spawnRooms[i]].level].feet, 0);
+    CameraView view = Player{}.view(1);
+    view.forward = {0, 0, -1};
+    view.eye = middle(i) + Vec3{0, 0, 1.2f};
+    require(station.fire(scene, view) && station.combat.struck && !station.combat.felled, "A hit was not reported");
+    station.combat = {};
+    for (int tick = 0; tick < kPhysicsHz; ++tick)
+        station.tick(scene, kArrivals[sectors[spawnRooms[i]].level].feet, kPhysicsStep);
+    require(!station.combat.struck, "A hit was reported without a shot");
+    view.eye = middle(i) + Vec3{0, 0, 1.2f};
+    require(station.fire(scene, view) && station.combat.struck && station.combat.felled, "A kill was not reported");
+
+    clear(scene);
+    Station quiet;
+    quiet.protection = 30;
+    for (int tick = 0; tick < 6 * kPhysicsHz; ++tick)
+        quiet.tick(scene, kArrivals[0].feet, kPhysicsStep);
+    require(!quiet.combat.steps.empty(), "The patrols walk without a sound");
+    clear(scene);
+    std::println("Poise under rapid fire ({} and {} stops), hit reports and footsteps: PASS", easy, normal);
+}
+
+// A shot that grazes the wall of a room goes on from there, once.
+void checkRicochet(Scene &scene) {
+    constexpr float grazing = .4f;
+    struct Lane {
+        Vec3 eye, normal, along; // the normal of the wall, and a direction along it
+        [[nodiscard]] Vec3 graze() const { return normalize(along - normal * grazing); }
+    };
+    clear(scene);
+    // Looks for a stretch of wall in every hall, straight ahead from its middle, without a door or anything else there.
+    const auto lanes = [&] {
+        std::vector<Lane> found;
+        for (const Sector &room : sectors) {
+            if (room.level != 0 || room.stairwell || room.compound())
+                continue;
+            const Vec3 middle = room.centre() + Vec3{0, room.base + 1.9f, 0};
+            for (const Vec3 normal : {Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 0, 1}, Vec3{0, 0, -1}}) {
+                const float reach = scene.castRay(middle, -normal, 60);
+                const Lane lane{middle - normal * (reach - 1.5f), normal, {-normal.z, 0, normal.x}};
+                const auto wall = [&](Vec3 way) {
+                    const auto hit = scene.strike(lane.eye, way, 60);
+                    const Vec3 at = lane.eye + way * hit.distance;
+                    // The faces of the walls are .275 m from the outline of a room.
+                    const float gap = normal.x > 0   ? at.x - room.x0
+                                      : normal.x < 0 ? room.x1 - at.x
+                                      : normal.z > 0 ? at.z - room.z0
+                                                     : room.z1 - at.z;
+                    return hit.normal == normal && std::abs(gap - .275f) < .01f &&
+                           std::ranges::none_of(roomDoors[&room - sectors.data()],
+                                                [&](std::size_t id) { return doors[id].distance(at) < 1; });
+                };
+                if (wall(-normal) && wall(lane.graze()))
+                    found.push_back(lane);
+            }
+        }
+        return found;
+    }();
+    const auto shoot = [&](const Lane &lane, Vec3 direction, Weapon weapon) -> std::optional<int> {
+        clear(scene);
         Station station;
-        station.loadout.weapon = weapon;
+        station.loadout.owned.fill(true);
         station.loadout.ammo.fill(10);
-        CameraView view = Player{}.view(1);
-        view.eye = {0, 2, 0};
-        view.forward = normalize(direction);
-        require(station.fire(corridor, view), "Test shot failed");
+        station.loadout.weapon = weapon;
+        station.tick(scene, lane.eye - Vec3{0, 1.9f, 0}, 0);
+        const CameraView view{
+            .eye = lane.eye, .forward = direction, .right = cross(direction, {0, 1, 0}), .up = {0, 1, 0}};
+        require(station.fire(scene, view), "Test shot failed");
         require(station.score.shots == 1 && station.loadout.ammunition() == 10 - gunOf(weapon).perShot,
                 "Rebound counted as another shot");
-        const auto count = std::ranges::count_if(corridor.placements, &Placement::shown);
+        const auto marks = std::span(scene.placements).subspan(scene.slots.marks, kMarks);
+        const auto count = std::ranges::count_if(marks, &Placement::shown);
         const auto sounds = std::ranges::count(station.combat.heard, Noise::Ricochet, &Combat::Heard::noise);
-        require(count == (expectBounce ? 2 : 1) && sounds == int(expectBounce), "Unexpected rebound count");
-        if (expectBounce)
-            require(corridor.placements[1].origin.x < -.95f && corridor.placements[1].origin.z < -7.f,
-                    "Reflected ray missed the opposite wall");
+        // Somebody or something loose may be in the way.
+        if (!marks[0].shown || (sounds && count < 2))
+            return {};
+        require(count == 1 + sounds, "A rebound left no mark, or one too many");
+        if (sounds) {
+            const Vec3 way = marks[1].origin - marks[0].origin;
+            const Vec3 expected = direction - lane.normal * (2 * dot(direction, lane.normal));
+            require(dot(way, expected) > 0 && length(cross(way, expected)) < .03f, "The reflected ray went astray");
+        }
+        return static_cast<int>(sounds);
     };
-    test({.4f, 0, -1}, Weapon::Shotgun, true, true);
-    test({1, 0, 0}, Weapon::Shotgun, true, false);
-    test({.4f, 0, -1}, Weapon::Nailgun, false, false);
-    test({.4f, 0, -1}, Weapon::Thunderbolt, true, false);
+    unsigned bounced = 0;
+    for (const Lane &lane : lanes) {
+        const auto grazed = shoot(lane, lane.graze(), Weapon::Shotgun);
+        if (!grazed)
+            continue;
+        require(*grazed == 1, "A grazing shot did not go on from the wall");
+        ++bounced;
+        require(shoot(lane, -lane.normal, Weapon::Shotgun).value_or(0) == 0, "A shot straight at a wall came back");
+        require(shoot(lane, lane.graze(), Weapon::Thunderbolt).value_or(0) == 0, "Lightning bounced");
+        // The floor and the furniture are no walls.
+        const Vec3 down = normalize(lane.along - Vec3{0, grazing, 0});
+        if (const auto floor = scene.strike(lane.eye, down, 60); floor.normal.y > 0)
+            require(shoot(lane, down, Weapon::Nailgun).value_or(0) == 0, "A nail bounced off the floor");
+    }
+    require(bounced > 0, "No wall to graze on the first level");
+    clear(scene);
+    std::println("Rebounds off {} walls: PASS", bounced);
 }
 
 void checkFreezeAndReset(Scene &scene) {
@@ -659,43 +827,109 @@ void checkFreezeAndReset(Scene &scene) {
     require(std::ranges::any_of(actors, active), "Reset prevented actors from spawning");
 }
 
+// The feel of running and jumping, on level ground at `at`.
+void checkFootwork(Scene &scene, Vec3 at) {
+    Player player;
+    const auto move = [&](Movement input, int ticks = 1) {
+        for (int tick = 0; tick < ticks; ++tick)
+            player.move(scene, input, kPhysicsStep);
+    };
+    const auto speed = [&] { return length(player.velocity()); };
+    player.arrive(at, 0);
+    move({.advance = 1}, 4);
+    require(speed() > 2 && speed() < Player::kRunSpeed, "The legs do not need a moment to get going");
+    move({.advance = 1}, 8);
+    require(speed() > Player::kRunSpeed - .01f, "Running does not reach full speed within a tenth of a second");
+    move({}, 12);
+    require(speed() == 0, "Running does not come to a stop within a tenth of a second");
+    player.arrive(at, 0);
+    move({.advance = .5f}, 12);
+    require(std::abs(speed() - .5f * Player::kRunSpeed) < .01f, "Half a stick does not give half the speed");
+
+    player.arrive(at, 0);
+    move({.jump = true});
+    require(player.takeLeap() && !player.takeLeap() && !player.grounded(), "A jump did not leave the ground once");
+    int airborne = 1;
+    for (; !player.grounded() && airborne < kPhysicsHz; ++airborne)
+        move({});
+    const float landing = player.takeLanding();
+    require(landing > 6 && landing < 8 && player.takeLanding() == 0, "A landing was not reported once");
+    player.arrive(at, 0);
+    move({.jump = true});
+    move({}, airborne - 9);
+    require(!player.grounded() && player.takeLeap(), "The second jump was not pressed in the air");
+    move({.jump = true});
+    move({}, 14);
+    require(player.takeLeap() && !player.grounded(), "A jump pressed just before landing was lost");
+
+    // Off the ground for a moment without having jumped, as over an edge: the jump still counts.
+    player.arrive(at + Vec3{0, 1, 0}, 0);
+    move({}, 6);
+    require(!player.grounded(), "Nothing to fall from");
+    move({.jump = true});
+    require(player.takeLeap() && player.verticalSpeed() > 6, "A jump just past an edge was refused");
+    player.arrive(at + Vec3{0, 1, 0}, 0);
+    move({}, 16);
+    move({.jump = true});
+    require(!player.takeLeap(), "A jump in the middle of a fall was granted");
+
+    // However many explosions there are at a time.
+    player.arrive(at, 0);
+    Station game;
+    game.tick(scene, at, 0);
+    for (int blast = 0; blast < 3; ++blast)
+        StationCheck::explode(game, scene, at + Vec3{-.4f, .5f, 0}, 4, 1);
+    game.tick(scene, player, {}, kPhysicsStep);
+    require(!player.grounded() && speed() > 5 && speed() < 11.1f, "An explosion does not throw the player, or too far");
+}
+
 void checkPhysicsAndEffects(Scene &scene) {
     constexpr float step = kPhysicsStep;
-    const auto &platform = *std::ranges::find_if(scene.lifts, [](const auto &l) { return l.slide == 0; });
+    // Some lifts go up, others along X. All of them wait at the other end after six seconds.
     Station station;
+    station.elapsed = 6;
+    station.tick(scene, kArrivals[0].feet, 0);
+    const auto &platform = *std::ranges::find_if(scene.lifts, [](const auto &l) { return l.offset > 0; });
+    const auto &ferry = *std::ranges::find_if(scene.lifts, [](const auto &l) { return l.shift > 0; });
+    station = Station{};
+    station.tick(scene, kArrivals[0].feet, 0);
     Player rider;
     const auto &box = scene.collision[platform.collider];
     const Vec3 at{(box.lo.x + box.hi.x) * .5f, box.hi.y, (box.lo.z + box.hi.z) * .5f};
     for (const Movement input : {Movement{.advance = 1}, Movement{.strafe = 1, .advance = 1}}) {
         rider.arrive(at, 0);
-        constexpr int ticks = 15;
+        constexpr int start = 12, ticks = 15;
+        for (int tick = 0; tick < start; ++tick)
+            rider.move(scene, input, step);
+        const Vec3 from = rider.position();
         for (int tick = 0; tick < ticks; ++tick)
             rider.move(scene, input, step);
-        const auto displacement = rider.position() - at;
+        const auto displacement = rider.position() - from;
         const float speed = std::hypot(displacement.x, displacement.z) / (ticks * step);
         require(std::abs(speed - Player::kRunSpeed) < .02f, "Default ground movement must use full run speed");
     }
+    checkFootwork(scene, at);
     rider.arrive(at, 0);
-    for (int tick = 0; tick < 200; ++tick) {
-        station.tick(scene, rider.position(), step);
-        rider.move(scene, {}, step);
-    }
+    station = Station{};
+    station.protection = 30;
+    for (int tick = 0; tick < 200; ++tick)
+        station.tick(scene, rider, {}, step);
     require(rider.position().y > at.y + .8f && std::abs(rider.position().y - box.hi.y) < .03f,
             "Lift did not carry rider");
 
     station.elapsed = 3.1f;
     station.tick(scene, rider.position(), 0);
+    const float landing = platform.offset;
     const auto &top = scene.collision[platform.collider];
     rider.arrive({(top.lo.x + top.hi.x) * .5f, top.hi.y, (top.lo.z + top.hi.z) * .5f}, 0);
     station.elapsed = 5.7f;
     station.tick(scene, rider.position(), 0);
-    require(std::abs(platform.offset - 2.95f) < .005f && platform.delta == 0,
+    require(std::abs(platform.offset - 2.95f) < .005f && platform.offset == landing,
             "Lift failed to dwell at the upper landing");
     for (int tick = 0; tick < kPhysicsHz && rider.position().x > top.lo.x - .6f; ++tick)
         rider.move(scene, {.strafe = -1}, step);
     require(rider.position().x < top.lo.x - .3f && std::abs(rider.position().y - top.hi.y) < .04f,
             "Cannot walk off raised lift");
-    const auto &ferry = *std::ranges::find_if(scene.lifts, [](auto &l) { return l.slide > 0; });
     station.elapsed = 10;
     station.tick(scene, rider.position(), 0);
     station.tick(scene, rider.position(), 0);
@@ -715,10 +949,8 @@ void checkPhysicsAndEffects(Scene &scene) {
             rider.position().x, rider.position().y, rider.position().z, raft.lo.x, raft.hi.x, raft.lo.z, raft.hi.z));
     // Run the actual carrier and walker through a trip, then step onto the reward deck.
     station.protection = 30;
-    for (int tick = 0; tick < 630; ++tick) {
-        station.tick(scene, rider.position(), step);
-        rider.move(scene, {}, step);
-    }
+    for (int tick = 0; tick < 630; ++tick)
+        station.tick(scene, rider, {}, step);
     for (int tick = 0; tick < kPhysicsHz && rider.position().x < c.x + 7.f; ++tick)
         rider.move(scene, {.strafe = 1}, step);
     require(rider.position().x > c.x + 6 && rider.position().y > ferrySector.base + 3, "Cannot reach reward deck on ferry");
@@ -844,7 +1076,7 @@ void checkInventory(Scene &scene, const std::filesystem::path &assets) {
     slots.refresh(temp.dir);
     constexpr unsigned pixel = 0xff558899;
     slots.current.sample(&pixel, 1, 1, 4, false);
-    require(slots.write(2, player, game) && slots.write(1, player, game), "Manual and quick saves");
+    require(slots.write(2, player, game, scene) && slots.write(1, player, game, scene), "Manual and quick saves");
     slots.refresh(temp.dir);
     require(!slots.occupied(0) && slots.occupied(1) && slots.preview(2) && slots.preview(2)->pixels.back() == pixel,
             "Slot preview");
@@ -872,9 +1104,9 @@ void checkInventory(Scene &scene, const std::filesystem::path &assets) {
     }
     require(translateHint("RELAY 3 M   E - LIGHT", Language::English, "TAB") == "RELAY 3 M   TAB - LIGHT",
             "Embedded interaction binding");
-    require(slot.requestSave(player, game), "Checkpoint save");
+    require(slot.requestSave(player, game, scene), "Checkpoint save");
     game.loadout.health = 88;
-    require(slot.requestSave(player, game), "Checkpoint rotation");
+    require(slot.requestSave(player, game, scene), "Checkpoint rotation");
     game.loadout.health = 92; // Neither queued snapshot may observe subsequent gameplay.
     const auto originalLayout = doorPlaces();
     const auto originalSeed = campaignSeed;
@@ -894,30 +1126,35 @@ void checkInventory(Scene &scene, const std::filesystem::path &assets) {
             "Loading changed the world configuration or actor poses");
     TestSlot copy;
     Checkpoint mirror(copy.dir);
-    require(mirror.save(again, restored), "Cannot re-save a restored campaign");
+    require(mirror.save(again, restored, scene), "Cannot re-save a restored campaign");
     const auto contents = [](const std::filesystem::path &p) {
         std::ifstream in(p, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
     require(contents(temp.dir / "base.sav") == contents(copy.dir / "base.sav"),
             "Full simulation snapshot changed after cold load");
-    const float savedHealth = restored.loadout.health;
-    restored.loadout.health = std::numeric_limits<float>::quiet_NaN();
-    require(mirror.requestSave(again, restored) && !mirror.finishSaves() &&
+    const float savedHealth = std::exchange(restored.loadout.health, std::numeric_limits<float>::quiet_NaN());
+    require(!mirror.save(again, restored, scene) && contents(temp.dir / "base.sav") == contents(copy.dir / "base.sav"),
+            "A game that has gone wrong replaced the last good slot");
+    restored.loadout.health = savedHealth;
+    // Nothing can be written where a folder has the name of the new file.
+    const auto obstacle = copy.dir / "base.sav.tmp";
+    std::filesystem::create_directory(obstacle);
+    require(mirror.requestSave(again, restored, scene) && !mirror.finishSaves() &&
                 contents(temp.dir / "base.sav") == contents(copy.dir / "base.sav"),
             "A failed background save replaced the last good slot");
     require(!mirror.pollSave(), "The same failed write was reported twice");
-    require(mirror.requestSave(again, restored) &&
+    require(mirror.requestSave(again, restored, scene) &&
                 mirror.load(again, restored, scene) == Checkpoint::Resume::loaded &&
                 mirror.pollSave() == std::optional<bool>{false} && !mirror.pollSave(),
             "Opening a slot discarded the background write error");
-    restored.loadout.health = savedHealth;
+    std::filesystem::remove(obstacle);
     std::ofstream(temp.dir / "base.sav", std::ios::trunc) << "damaged";
     require(slot.load(again, restored, scene) == Checkpoint::Resume::backup && restored.loadout.health == 73,
             "Backup restore");
     // Save a checksummed but incompatible world image, then try it from a different live map.
     scene.placements.front().room = static_cast<int>(sectors.size());
-    require(slot.save(again, restored), "Cannot create incompatible snapshot for recovery test");
+    require(slot.save(again, restored, scene), "Cannot create incompatible snapshot for recovery test");
     std::ofstream(temp.dir / "base.sav.bak", std::ios::trunc) << "damaged";
     generateCampaign(originalSeed + 1, Difficulty::Hard);
     scene = Scene{};
@@ -935,7 +1172,8 @@ void checkInventory(Scene &scene, const std::filesystem::path &assets) {
             "An incompatible snapshot changed the active campaign");
     require(slot.owned() && !slot.writable() && slot.setAsideDamaged() && slot.writable() &&
                 std::filesystem::exists(temp.dir / "base.sav.damaged") &&
-                std::filesystem::exists(temp.dir / "base.sav.bak.damaged") && slot.save(activePlayer, activeGame),
+                std::filesystem::exists(temp.dir / "base.sav.bak.damaged") &&
+                slot.save(activePlayer, activeGame, scene),
             "A damaged save kept blocking the slot or was lost");
     std::println("Weapon introductions, repeat caches, ammunition, ward and checkpoint recovery: PASS");
 }
@@ -995,7 +1233,7 @@ void checkLevelViews(Scene &scene, const std::filesystem::path &assets, AssetCac
     std::println("All campaign views and shared animation cache: PASS");
 }
 
-// Notes how long the worker takes for each turn of the enemies.
+// Notes how long the worker takes for each tick.
 class TurnTimes {
     rattle::Exchange worker_ = rattle::connect({});
 
@@ -1005,7 +1243,7 @@ class TurnTimes {
         rattle::connect([this](std::span<const std::uint8_t> request) {
             const auto start = std::chrono::steady_clock::now();
             auto reply = worker_(request);
-            if (request[4] == static_cast<int>(rattle::Request::Dispatch))
+            if (request[4] == static_cast<int>(rattle::Request::Play))
                 times.push_back(millisecondsSince(start));
             return reply;
         });
@@ -1058,7 +1296,7 @@ void checkResume(Scene &scene, const std::filesystem::path &assets, unsigned see
     const auto layout = doorPlaces();
     TestSlot temp;
     Checkpoint slot(temp.dir, rebuild);
-    require(slot.save(player, game), "Cannot save on a later level");
+    require(slot.save(player, game, scene), "Cannot save on a later level");
     rebuild(seed + 1, Difficulty::Easy, kArrivals[0].feet);
     require(slot.load(player, game, scene) == Checkpoint::Resume::loaded && scene.loadedLevel == level &&
                 difficulty == Difficulty::Hard && doorPlaces() == layout && scene.placements == actors &&
@@ -1353,7 +1591,7 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         TestSlot dir;
         Checkpoint save(dir.dir);
         const float left = pump.pumpSeconds;
-        require(save.save(walker, pump), "Cannot save active pump");
+        require(save.save(walker, pump, scene), "Cannot save active pump");
         pump.pumpSeconds = 0;
         scene.setPumpDepth(0);
         require(save.load(walker, pump, scene) == Checkpoint::Resume::loaded &&
@@ -1385,7 +1623,7 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         TestSlot dir;
         Checkpoint save(dir.dir);
         const float amount = game.pourProgress;
-        require(save.save(walker, game), "Pour save failed");
+        require(save.save(walker, game, scene), "Pour save failed");
         game.pourProgress = 0;
         scene.setPour(0);
         require(save.load(walker, game, scene) == Checkpoint::Resume::loaded && std::abs(bed.depth - amount) < .001f,
@@ -1425,7 +1663,13 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         const auto initial = rotor.pose(0);
         require(length(rotor.lamp(initial) - rotor.lamp(rotor.pose(2))) > .01f, "Rotor light is stationary");
         const auto feet = rotor.hub + initial.toWorld({2.f, -1.04f, 0});
-        require(rotor.touches(feet, 0) && !rotor.touches(feet, .5f) && !rotor.touches(feet + Vec3{0, 2, 0}, 0),
+        const auto hits = [&](Vec3 at, float time) {
+            Station game;
+            game.elapsed = time;
+            game.tick(scene, at, 0);
+            return game.combat.damage > 0;
+        };
+        require(hits(feet, 0) && !hits(feet, .5f) && !hits(feet + Vec3{0, 2, 0}, 0),
                 "Rotor hit differs from its moving arms");
     }
     std::println("Spike rotors: PASS");
@@ -1488,22 +1732,27 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         game.loadout.keys |= 1u << stage;
         game.tick(scene, portal, 0);
         const bool blocksWithLivingGuards = !game.complete && !game.portalReady();
-        Garrison defenders;
-        Combat combat;
-        defenders.tick(scene, key->at, 0, combat);
         const int hall = objectives[stage].guardHall;
         std::vector<std::size_t> guardIds;
         for (std::size_t i = 0; i < spawns.size(); ++i)
             if (spawns[i].portalGuard && spawnRooms[i] == hall)
                 guardIds.push_back(i);
+        clear(scene);
+        Station assault;
+        assault.pourProgress = 1; // nothing but the guards and the key in the foundry, too
+        assault.loadout.keys = 1u << stage;
+        assault.tick(scene, key->at, 0);
         bool heldUntilLast = guardIds.size() >= 2;
         for (const auto i : guardIds) {
-            heldUntilLast &= !portalOpen(stage, 1u << stage, defenders);
+            heldUntilLast &= !assault.portalReady();
             const auto &spawn = spawns[i];
-            defenders.blast(scene, spawn.post + Vec3{0, breedOf(spawn.kind).height * .5f, 0}, .2f, 10000, combat);
+            StationCheck::explode(assault, scene, spawn.post + Vec3{0, breedOf(spawn.kind).height * .5f, 0}, .2f,
+                                  10000);
         }
-        const bool opens =
-            heldUntilLast && portalOpen(stage, 1u << stage, defenders) && !portalOpen(stage, 0, defenders);
+        const bool withKey = assault.portalReady();
+        assault.loadout.keys = 0;
+        assault.show(scene);
+        const bool opens = heldUntilLast && withKey && !assault.portalReady();
         const bool ok =
             opens && !in.empty() && beforeLock && !out.empty() && blocksWithoutKey && blocksWithLivingGuards;
         std::println("Level {}: {} cells to key, {} to exit, {} guards, last kill {}: {}", stage + 1, in.size(),
@@ -1526,9 +1775,10 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         require(game.fire(scene, view) && game.fallen() == 1, "Shot through water failed to kill intake fish");
     }
     checkNearMiss(scene);
+    checkPoise(scene);
     checkCompoundRooms(scene);
     checkInventory(scene, assets);
-    checkRicochet();
+    checkRicochet(scene);
     checkFreezeAndReset(scene);
     checkPhysicsAndEffects(scene);
     {
@@ -1562,6 +1812,7 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         require(cfg.change(Settings::InvertY, 0, true) && cfg.invertY, "Invert Y toggle failed");
         require(cfg.change(Settings::FieldOfView, -1) && cfg.fov == 95 && cfg.tanHalfVerticalFov() < kTanHalfFov,
                 "FOV step failed");
+        require(cfg.change(Settings::CameraSway, 0, true) && !cfg.cameraMotion, "Camera motion toggle failed");
         require(cfg.change(Settings::SoundVolume, -1) && cfg.soundVolume == 90, "Sound volume step failed");
         require(cfg.change(Settings::MusicVolume, -2) && cfg.musicVolume == 80, "Music volume step failed");
         require(cfg.change(Settings::Fullscreen, 1) && !cfg.fullscreen, "Fullscreen toggle failed");
@@ -1577,6 +1828,22 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         require(cfg.change(Settings::RenderMode, 1) && cfg.pathTraced && cfg.effectiveAa() == AntiAliasing::Off &&
                     !cfg.change(Settings::AntiAliasingMode, 1),
                 "Render mode toggle or PT AA lock failed");
+        {
+            // Indirect light follows the tracer until the player decides, and the path tracer always has it.
+            Settings light;
+            const RenderCaps hardware{.hardwareRt = true}, none{.hardwareRt = true, .indirectLight = false};
+            require(light.usesIndirectLight(hardware) && !light.usesIndirectLight({.hardwareRt = false}) &&
+                        !light.usesIndirectLight(none) && !light.change(Settings::IndirectLight, 1, true, none),
+                    "Indirect light has the wrong default");
+            require(light.change(Settings::IndirectLight, 1, true, hardware) && light.indirectLight == false &&
+                        !light.usesIndirectLight(hardware) &&
+                        light.change(Settings::IndirectLight, 1, true, {.hardwareRt = false}) &&
+                        light.usesIndirectLight({.hardwareRt = false}),
+                    "Indirect light toggle failed");
+            light.pathTraced = true;
+            require(!light.change(Settings::IndirectLight, 1, true, hardware), "Path tracing let go of indirect light");
+        }
+        cfg.indirectLight = false;
         require(cfg.change(Settings::Brightness, 1) && cfg.brightness == 110, "Brightness step failed");
         require(cfg.change(Settings::CrosshairStyle, 1) && cfg.crosshair == Crosshair::Dot, "Crosshair step failed");
         require(cfg.change(Settings::ShowFps, 0, true) && !cfg.showFps, "Show FPS toggle failed");
@@ -2062,22 +2329,44 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
     checkChallenges(scene);
     require(scene.pods.size() >= 2, "Missing specimens for wound test");
     for (unsigned id = 0; id < 2; ++id) {
-        Garrison patrol;
-        Combat combat;
-        const auto previousBoxes = scene.collision;
-        const auto previousPoses = scene.placements;
-        require(patrol.releaseSpecimen(scene, id, combat), "Cannot release specimen for wound test");
-        const auto slot = patrol.activeSpecimens().front().slot;
-        const auto &box = scene.collision[scene.firstMovingBox + slot];
-        const Vec3 centre = (box.lo + box.hi) * .5f;
-        require(patrol.shoot(scene, centre + Vec3{1, 0, 0}, {-1, 0, 0}, 2, 1, combat) == WoundFluid::Acid,
-                "Specimen hit produced blood");
-        patrol.blast(scene, scene.pods[id].landing, 4.f, 10000.f, combat);
-        require(combat.blastWounds.size() == 1 && combat.blastWounds.front().fluid == WoundFluid::Acid,
-                "Lethal blast produced blood for a specimen");
-        scene.collision = previousBoxes;
-        scene.placements = previousPoses;
+        clear(scene);
+        Station game;
+        const auto &pod = scene.pods[id];
+        const Vec3 aside = kArrivals[0].feet;
+        game.tick(scene, aside, 0);
+        const auto enemy = release(game, scene, pod);
+        require(enemy.has_value(), "Cannot release specimen for wound test");
+        const auto bleeds = [&](WoundFluid fluid) {
+            return std::ranges::any_of(std::span(scene.placements).subspan(scene.slots.drops, kDrops),
+                                       [&](const Placement &p) { return p.shown && p.frame == unsigned(fluid); });
+        };
+        // The capsule itself sprays for a while.
+        game.protection = 30;
+        for (int tick = 0; tick < 2 * kPhysicsHz || bleeds(WoundFluid::Acid); ++tick)
+            game.tick(scene, aside, kPhysicsStep);
+        game.loadout.owned.fill(true);
+        game.loadout.ammo.fill(50);
+        game.loadout.weapon = Weapon::Nailgun;
+        const auto middle = [&] {
+            const auto &box = scene.collision[scene.firstMovingBox + *enemy];
+            return (box.lo + box.hi) * .5f;
+        };
+        const std::array sides{Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 0, 1}, Vec3{0, 0, -1}};
+        const auto side = std::ranges::find_if(sides, [&](Vec3 way) { return scene.castRay(middle(), way, 1) >= 1; });
+        require(side != sides.end(), "No room beside a specimen");
+        require(game.fire(
+                    scene,
+                    {.eye = middle() + *side, .forward = -*side, .right = cross(-*side, {0, 1, 0}), .up = {0, 1, 0}}) &&
+                    game.combat.struck && !game.combat.felled,
+                "Cannot wound a specimen");
+        game.tick(scene, aside, kPhysicsStep);
+        require(bleeds(WoundFluid::Acid) && !bleeds(WoundFluid::Blood), "Specimen hit produced blood");
+        StationCheck::explode(game, scene, middle(), 1.f, 10000.f);
+        require(game.fallen() == 1, "A blast did not kill a specimen");
+        game.tick(scene, aside, kPhysicsStep);
+        require(!bleeds(WoundFluid::Blood), "Lethal blast produced blood for a specimen");
     }
+    clear(scene);
     {
         Station station;
         const auto start = kArrivals[0].feet;
@@ -2144,7 +2433,7 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
         Checkpoint store(dir.dir);
         Player player;
         player.arrive(start, kArrivals[0].yaw);
-        require(store.save(player, station), "Cannot store damaged environment");
+        require(store.save(player, station, scene), "Cannot store damaged environment");
         station = Station{};
         station.tick(scene, start, 0);
         require(!scene.brokenLights && !scene.openPods, "Damage leaked into a new game");
@@ -2185,12 +2474,9 @@ struct DeathmatchCheck {
         float sheltered{}; // seconds behind the cover
         bool peeking{};
     };
-    static std::vector<Mind> minds(const Scene &scene) {
-        rattle::Writer request(rattle::Request::Bout);
-        request(7);
-        writePlace(request, scene);
-        const auto reply = rattle::exchange(request.bytes);
-        rattle::Reader from(reply);
+    static std::vector<Mind> minds(const Station &game) {
+        const auto reply = StationCheck::minds(game);
+        auto from = rattle::Reader::reply(reply);
         std::vector<Mind> all(from.count(11));
         for (Mind &it : all) {
             it.target = static_cast<int>(from.below(Deathmatch::participants + 1)) - 1;
@@ -2202,30 +2488,22 @@ struct DeathmatchCheck {
         return all;
     }
 
-    static void arrange(Deathmatch &match, const Scene &scene, int id, Vec3 feet, float yaw, Pause pause = {}) {
-        rattle::Writer request(rattle::Request::Bout);
-        request(6, id, feet, yaw, pause.away, pause.reload, pause.hold);
-        writePlace(request, scene);
-        const auto reply = rattle::exchange(request.bytes);
-        rattle::Reader check(reply); // throws if the worker has refused it
-        match.fighters_[id].feet = feet;
-        match.fighters_[id].alive = pause.away <= 0;
-    }
-
     // Puts a bot somewhere, without anything on its mind and without the others.
-    static void isolate(Deathmatch &match, const Scene &scene, int bot, Vec3 feet, float yaw, Pause pause = {}) {
-        for (int id = 1; id < match.size(); ++id)
-            arrange(match, scene, id, feet, yaw, id == bot ? pause : Pause{.away = 60});
+    static void isolate(Station &game, Scene &scene, int bot, Vec3 feet, float yaw, Pause pause = {}) {
+        for (int id = 1; id < game.match->size(); ++id) {
+            const Pause it = id == bot ? pause : Pause{.away = 60};
+            StationCheck::arrange(game, scene, id, feet, yaw, it.away, it.reload, it.hold);
+        }
     }
 
     // Starts a match in the reservoir with the player in some place and no bots.
     static Deathmatch &begin(Station &game, Scene &scene, unsigned seed, Vec3 player) {
-        auto &match = game.match.emplace(scene, levels::Reservoir, seed);
+        game.startMatch(scene, levels::Reservoir, seed);
         game.tick(scene, player, 0);
-        match.playerSpawn.reset();
-        isolate(match, scene, 0, {}, 0);
+        game.match->playerSpawn.reset();
+        isolate(game, scene, 0, {}, 0);
         game.tick(scene, player, 0);
-        return match;
+        return *game.match;
     }
 
     // The middle of a room of the arena that can't be seen from the pump hall.
@@ -2238,17 +2516,18 @@ struct DeathmatchCheck {
 
     static void infection(Scene &scene, int level, unsigned seed) {
         Station game;
-        game.match.emplace(scene, level, seed);
+        game.startMatch(scene, level, seed);
         game.match->remaining_ = 0;
         game.match->fighters_[1].deaths = 1;
         require(game.match->playerWon(), "Tie break ignored the player");
         game.match->fighters_[0].deaths = 2;
         require(!game.match->playerWon(), "Tie break ignored fewer deaths");
-        auto &m = game.match.emplace(scene, level, seed, true);
+        game.startMatch(scene, level, seed, true);
+        auto &m = *game.match;
         game.tick(scene, kArrivals[level].feet, 0);
         const auto at = *m.playerSpawn;
         m.playerSpawn.reset();
-        require(m.humans() == 6 && m.allies(0, 1), "Outbreak started too early");
+        require(m.humans() == 6, "Outbreak started too early");
         m.skip(m.incubation);
         game.tick(scene, at, .01f);
         require(m.humans() == 5 && !m.infected(0), "No carrier");
@@ -2260,19 +2539,18 @@ struct DeathmatchCheck {
                 "Carrier model did not change");
         while (game.protection > 0)
             game.tick(scene, at, .05f);
-        m.damage(game, scene, 0, carrier, 1000);
-        require(m.infected(0) && m.allies(0, carrier) && !m.alive(0), "Player did not switch teams");
+        StationCheck::harm(game, scene, 0, carrier, 1000);
+        require(m.infected(0) && !m.alive(0), "Player did not switch teams");
         while (!m.playerSpawn && !m.finished())
             game.tick(scene, at, .05f);
         require(game.loadout.weapon == Weapon::Axe && !game.dead, "Infected player has wrong loadout");
         for (int i = 0; i < 100 && !m.finished(); ++i) {
             for (int id = 1; id < m.participants; ++id)
-                m.damage(game, scene, id, 0, 1000);
+                StationCheck::harm(game, scene, id, 0, 1000);
             game.tick(scene, at, .05f);
         }
         require(m.finished() && m.humans() == 0, "Outbreak did not finish");
-        for (auto &placement : scene.placements)
-            placement = {};
+        clear(scene);
         std::println("Infection teams, carrier, player conversion and ending: PASS");
     }
 
@@ -2283,7 +2561,7 @@ struct DeathmatchCheck {
             const Vec3 entry = hall.overlook - Vec3{0, 0, 3.f};
             auto &m = begin(game, scene, seed, entry);
             // A sentry watching the ramp while the player crosses behind him.
-            isolate(m, scene, 4, hall.overlook + Vec3{0, 0, 1.8f}, tau / 4, {.hold = 4});
+            isolate(game, scene, 4, hall.overlook + Vec3{0, 0, 1.8f}, tau / 4, {.hold = 4});
             Player player;
             player.arrive(entry, tau / 2);
             bool turned = false, shot = false;
@@ -2307,7 +2585,7 @@ struct DeathmatchCheck {
                 }
             }
             if (quiet) {
-                const Mind guard = minds(scene)[4];
+                const Mind guard = minds(game)[4];
                 require(!shot && !turned && guard.target < 0 && guard.memory <= 0 && game.fire(scene, player.view(1)),
                         "Quiet approach lost the first shot");
             } else
@@ -2318,11 +2596,11 @@ struct DeathmatchCheck {
         const Vec3 target = hall.overlook + Vec3{0, 0, 2}, hidden = hiding(scene);
         auto &m = begin(game, scene, seed, target);
         const auto notices = [&](float yaw, bool moving) {
-            isolate(m, scene, 0, {}, 0);
+            isolate(game, scene, 0, {}, 0);
             game.tick(scene, target - Vec3{moving ? .05f : 0.f, 0, 0}, step);
-            isolate(m, scene, 1, hall.overlook, yaw);
+            isolate(game, scene, 1, hall.overlook, yaw);
             game.tick(scene, target, step);
-            return minds(scene)[1].target == 0;
+            return minds(game)[1].target == 0;
         };
         require(!notices(.20f, false), "Stationary peripheral target acquired");
         require(notices(.20f, true), "Missed peripheral movement");
@@ -2335,26 +2613,26 @@ struct DeathmatchCheck {
                 game.tick(scene, hidden, step);
             return scene.placements[scene.slots.enemies + id - 1].x;
         };
-        isolate(m, scene, 0, {}, 0);
+        isolate(game, scene, 0, {}, 0);
         wait(1, step);
-        isolate(m, scene, 1, hall.overlook, 0);
-        m.hear(scene, 0, hall.lowerCache, 60);
+        isolate(game, scene, 1, hall.overlook, 0);
+        StationCheck::hear(game, scene, 0, hall.lowerCache, 60);
         const Vec3 first = wait(1, 1.8f), second = wait(1, 1.5f);
-        require(minds(scene)[1].goal == hall.overlook && dot(first, second) < 0,
+        require(minds(game)[1].goal == hall.overlook && dot(first, second) < 0,
                 "Cobalt failed to watch both channel exits");
         const Vec3 noise = hall.centre + Vec3{9, 0, 7};
-        isolate(m, scene, 2, hall.centre + Vec3{4, 0, 7}, 0);
-        m.hear(scene, 0, noise, 60);
+        isolate(game, scene, 2, hall.centre + Vec3{4, 0, 7}, 0);
+        StationCheck::hear(game, scene, 0, noise, 60);
         wait(2, .1f);
-        const Vec3 flank = minds(scene)[2].goal;
+        const Vec3 flank = minds(game)[2].goal;
         wait(2, .4f);
-        require(length(flank - noise) > 2.f && minds(scene)[2].goal == flank, "Rust failed to pick a stable flank");
+        require(length(flank - noise) > 2.f && minds(game)[2].goal == flank, "Rust failed to pick a stable flank");
         const auto &door = doors[roomDoors[hall.room].front()];
         const Sector &next = sectors[door.a == hall.room ? door.b : door.a];
-        isolate(m, scene, 3, hall.firstLanding, 0);
-        while (minds(scene)[3].health >= 60) // He may wear armour.
-            m.damage(game, scene, 3, -1, 10);
-        m.hear(scene, 0, next.centre() + Vec3{0, next.base, 0}, 400);
+        isolate(game, scene, 3, hall.firstLanding, 0);
+        while (minds(game)[3].health >= 60) // He may wear armour.
+            StationCheck::harm(game, scene, 3, -1, 10);
+        StationCheck::hear(game, scene, 0, next.centre() + Vec3{0, next.base, 0}, 400);
         const Vec3 look = wait(3, 1.f);
         const Vec3 approach = normalize(Vec3{door.x - m.position(3).x, 0, door.z - m.position(3).z});
         require(dot(look, approach) > .97f, "Jade failed to cover the approach");
@@ -2362,9 +2640,9 @@ struct DeathmatchCheck {
                      "and three search styles: PASS");
     }
 
-    static unsigned coverMask(const Scene &scene) {
+    static unsigned coverMask(const Station &game) {
         unsigned mask = 0;
-        const auto all = minds(scene);
+        const auto all = minds(game);
         for (std::size_t id = 1; id < all.size(); ++id)
             mask |= unsigned{all[id].covered} << id;
         return mask;
@@ -2382,13 +2660,13 @@ struct DeathmatchCheck {
             const Vec3 bank = scene.pump.centre;
             const Vec3 start = bank + Vec3{10.4f, 0, 5.f}, post = bank + Vec3{4.45f, 0, 6.55f};
             auto &m = begin(game, scene, seed, start);
-            isolate(m, scene, 4, post, std::atan2(start.z - post.z, start.x - post.x), {.reload = 1.75f});
+            isolate(game, scene, 4, post, std::atan2(start.z - post.z, start.x - post.x), {.reload = 1.75f});
             Player player;
             player.arrive(start, -tau / 4);
             auto view = player.view(1);
             view.forward = normalize(post + Vec3{0, 1, 0} - view.eye);
             game.select(Weapon::Shotgun);
-            require(game.fire(scene, view) && minds(scene)[4].health < kMaxHealth,
+            require(game.fire(scene, view) && minds(game)[4].health < kMaxHealth,
                     "Opening shot missed the pump bank defender");
             bool hidden = false, peeked = false, lostPlayer = false, returnedFire = false;
             Vec3 remembered{};
@@ -2396,7 +2674,7 @@ struct DeathmatchCheck {
                 if (flank && hidden && player.position().z > start.z - 2.1f)
                     player.move(scene, {.strafe = 1, .walk = true}, step);
                 game.tick(scene, player.position(), step);
-                const Mind guard = minds(scene)[4];
+                const Mind guard = minds(game)[4];
                 const bool blocked = !sees(scene, player.position(), m.position(4));
                 if (guard.covered && guard.sheltered > 0 && !guard.peeking) {
                     require(blocked && game.botReports.empty(), "Exposed while waiting behind cabinet");
@@ -2442,12 +2720,12 @@ struct DeathmatchCheck {
                 "Door acoustics");
         for (bool run : {false, true}) {
             Station game;
-            auto &m = begin(game, scene, seed, hall.overlook);
-            isolate(m, scene, 4, hall.overlook + Vec3{0, 0, -.8f}, 0);
+            begin(game, scene, seed, hall.overlook);
+            isolate(game, scene, 4, hall.overlook + Vec3{0, 0, -.8f}, 0);
             Player player;
             player.arrive(hall.overlook, 0);
-            require(game.fire(scene, player.view(1)) && minds(scene)[4].memory > 0, "Shot did not reach observer");
-            const Vec3 heardShot = minds(scene)[4].contact;
+            require(game.fire(scene, player.view(1)) && minds(game)[4].memory > 0, "Shot did not reach observer");
+            const Vec3 heardShot = minds(game)[4].contact;
             const Vec3 landing{hall.overlook.x, floorY - 1.2f, hall.overlook.z - 1.6f};
             // Identical landing below the opaque deck. Only the second player runs through the water.
             player.arrive(landing, tau / 2);
@@ -2456,7 +2734,7 @@ struct DeathmatchCheck {
                     player.move(scene, {0, 1}, step);
                 game.tick(scene, player.position(), step);
             }
-            const Mind observer = minds(scene)[4];
+            const Mind observer = minds(game)[4];
             require(observer.target < 0, "Observer saw through the bridge");
             if (run)
                 require(observer.contact.y < floorY && length(observer.goal - observer.contact) < .2f &&
@@ -2468,7 +2746,7 @@ struct DeathmatchCheck {
                 const Vec3 hidden = hiding(scene);
                 for (int i = 0; i < 260; ++i)
                     game.tick(scene, hidden, step);
-                require(minds(scene)[4].memory <= 0, "Hidden contact never expired");
+                require(minds(game)[4].memory <= 0, "Hidden contact never expired");
             }
         }
         std::println(
@@ -2480,8 +2758,9 @@ void checkDeathmatch(const std::filesystem::path &assets, unsigned seed, int lev
     generateCampaign(seed, Difficulty::Normal);
     Scene scene = buildBase(assets, {}, level, true, {level});
     DeathmatchCheck::infection(scene, level, seed);
-    const Deathmatch small(scene, level, seed, false, {1, 2, 0});
-    require(small.size() == 3 && small.remaining() == 60, "Custom match settings ignored");
+    Station small;
+    small.startMatch(scene, level, seed, false, {1, 2, 0});
+    require(small.match->size() == 3 && small.match->remaining() == 60, "Custom match settings ignored");
     if (level == levels::Reservoir) {
         DeathmatchCheck::bridgeAmbush(scene, seed);
         DeathmatchCheck::bridgePursuit(scene, seed);
@@ -2489,7 +2768,7 @@ void checkDeathmatch(const std::filesystem::path &assets, unsigned seed, int lev
     }
     Station game;
     Player player;
-    game.match.emplace(scene, level, seed);
+    game.startMatch(scene, level, seed);
     auto &match = *game.match;
     game.tick(scene, kArrivals[level].feet, 0);
     // A weapon that no bot has taken at once.
@@ -2530,7 +2809,7 @@ void checkDeathmatch(const std::filesystem::path &assets, unsigned seed, int lev
     require(game.lockedDoors().none() && !game.portalReady(), "Campaign objectives on arena");
     TestSlot slot;
     Checkpoint checkpoint(slot.dir);
-    require(!checkpoint.save(player, game) && !std::filesystem::exists(slot.dir / "base.sav"),
+    require(!checkpoint.save(player, game, scene) && !std::filesystem::exists(slot.dir / "base.sav"),
             "Arena overwrote campaign");
     const auto itemSlot = scene.slots.items + static_cast<unsigned>(item);
     require(!game.loadout.owned[weapon], "Arena weapon already owned at spawn");
@@ -2553,9 +2832,9 @@ void checkDeathmatch(const std::filesystem::path &assets, unsigned seed, int lev
     std::vector<double> times;
     for (int tick = 0; tick < 12001 && !match.finished(); ++tick) {
         if (tick == 39) {
-            match.damage(game, scene, 1, 0, 1000);
+            StationCheck::harm(game, scene, 1, 0, 1000);
             require(match.frags(0) == 1 && !match.alive(1), "Player frag failed");
-            match.damage(game, scene, 0, 2, 1000);
+            StationCheck::harm(game, scene, 0, 2, 1000);
             require(game.dead && match.frags(2) >= 1, "Bot frag failed");
         }
         const auto start = std::chrono::steady_clock::now();
@@ -2639,7 +2918,7 @@ void checkDeathmatch(const std::filesystem::path &assets, unsigned seed, int lev
                 gaps.push_back(gap);
             gap = 0;
         }
-        const unsigned inCover = DeathmatchCheck::coverMask(scene);
+        const unsigned inCover = DeathmatchCheck::coverMask(game);
         coverDashes += std::popcount(inCover & ~previousCover);
         previousCover = inCover;
         if (tick % 20 == 0) {

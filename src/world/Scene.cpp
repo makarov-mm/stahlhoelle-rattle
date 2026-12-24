@@ -154,6 +154,50 @@ Scene::Hit Scene::strike(Vec3 origin, Vec3 direction, float limit) const {
     return hit;
 }
 
+// In model coordinates crates have unit sides; drum meshes are round and unscaled.
+bool Scene::strikeProp(std::size_t i, Vec3 at, Vec3 way, float &distance, Vec3 &normal) const {
+    const auto &p = placements[slots.props + i];
+    if (!p.shown)
+        return false;
+    const auto &prop = props[i];
+    const Vec3 o = p.toLocal(at - p.origin), d = p.toLocal(way);
+    const bool crate = prop.kind >= Prop::Kind::Crate;
+    const float r = crate ? .5f : prop.half, h = crate ? 1.f : prop.height;
+    const Box bounds{{-r, 0, -r}, {r, h, r}};
+    const float t = bounds.enteredBy(o, d, distance);
+    if (t >= distance)
+        return false;
+    if (crate) {
+        const Vec3 v = o + d * t;
+        const float side = std::max(std::abs(v.x), std::abs(v.z));
+        const Vec3 n = std::abs(v.y - .5f) > side      ? Vec3{0, v.y > .5f ? 1.f : -1.f, 0}
+                       : std::abs(v.x) > std::abs(v.z) ? Vec3{std::copysign(1.f, v.x), 0, 0}
+                                                       : Vec3{0, 0, std::copysign(1.f, v.z)};
+        distance = t;
+        normal = normalize(p.toWorld(n));
+        return true;
+    }
+    const float before = distance, a = d.x * d.x + d.z * d.z, b = o.x * d.x + o.z * d.z;
+    const float disc = b * b - a * (o.x * o.x + o.z * o.z - r * r);
+    if (a > 1.e-6f && disc >= 0) {
+        const float side = (-b - std::sqrt(disc)) / a;
+        const Vec3 v = o + d * side;
+        if (side >= 0 && side < distance && v.y >= 0 && v.y <= h) {
+            distance = side;
+            normal = normalize(p.toWorld({v.x, 0, v.z}));
+        }
+    }
+    if (std::abs(d.y) > 1.e-6f) {
+        const float cap = ((d.y < 0 ? h : 0) - o.y) / d.y;
+        const Vec3 v = o + d * cap;
+        if (cap >= 0 && cap < distance && v.x * v.x + v.z * v.z <= r * r) {
+            distance = cap;
+            normal = {0, d.y < 0 ? 1.f : -1.f, 0};
+        }
+    }
+    return distance < before;
+}
+
 // Keep a small sample per visited level. All other slots still rotate in FIFO order.
 unsigned Scene::decal_slot(unsigned base, unsigned capacity, unsigned &cursor, Vec3 at) const {
     const unsigned start = cursor++ % capacity;

@@ -1,6 +1,8 @@
 #include "platform/RattleLink.h"
 
+#include <atomic>
 #include <bit>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -13,6 +15,21 @@ namespace rattle {
     Exchange connect(Exchange exchange) { return std::exchange(worker, std::move(exchange)); }
     Bytes exchange(std::span<const std::uint8_t> request) { return worker(request); }
 
+    unsigned Ticket::next() {
+        static std::atomic<unsigned> last{};
+        return ++last;
+    }
+
+    Ticket::~Ticket() {
+        try {
+            Writer request(Request::Forget);
+            request(id_);
+            Reader::reply(exchange(request.bytes)).finish();
+        } catch (const std::exception &) {
+            // The worker has stopped, or has never got to know the number.
+        }
+    }
+
     Writer::Writer(Request kind) {
         word(kProtocol);
         number(kind);
@@ -23,7 +40,10 @@ namespace rattle {
             bytes.push_back(static_cast<std::uint8_t>(value >> shift));
     }
 
-    void Writer::real(float value) { word(std::bit_cast<std::uint32_t>(value)); }
+    void Writer::real(float value) {
+        finite = finite && std::isfinite(value);
+        word(std::bit_cast<std::uint32_t>(value));
+    }
 
     void Writer::vector(const Vec3 &v) {
         real(v.x);
@@ -31,9 +51,11 @@ namespace rattle {
         real(v.z);
     }
 
-    Reader::Reader(std::span<const std::uint8_t> reply) : bytes_(reply) {
-        if (word() != 0)
-            throw std::runtime_error("Rattle worker: " + std::string(bytes_.begin(), bytes_.end()));
+    Reader Reader::reply(std::span<const std::uint8_t> bytes) {
+        Reader from(bytes);
+        if (from.word() != 0)
+            throw std::runtime_error("Rattle worker: " + std::string(from.bytes_.begin(), from.bytes_.end()));
+        return from;
     }
 
     std::uint8_t Reader::byte() {
@@ -68,7 +90,12 @@ namespace rattle {
         return value;
     }
 
-    float Reader::real() { return std::bit_cast<float>(word()); }
+    float Reader::real() {
+        const float value = std::bit_cast<float>(word());
+        if (!std::isfinite(value))
+            throw std::runtime_error("Number out of range in a reply from the Rattle worker");
+        return value;
+    }
 
     Vec3 Reader::vector() {
         const float x = real(), y = real(), z = real();

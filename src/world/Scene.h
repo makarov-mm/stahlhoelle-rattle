@@ -13,7 +13,9 @@
 #include <string>
 #include <vector>
 
-class Twin;
+namespace rattle {
+class Ticket;
+}
 
 struct Vertex {
     Vec3 position, normal;
@@ -175,7 +177,6 @@ struct Scene {
         std::size_t pool{}, gate{};
         Box closed{};
         float depth{};
-        std::array<Vec3, 2> channelExits{};
     } pump;
     struct CastingFloor {
         int room = -1;
@@ -187,7 +188,6 @@ struct Scene {
     void setPour(float amount);
     void setPumpDepth(float depth);
     std::vector<std::size_t> metalDecks; // collision indices in ascending order
-    std::vector<std::size_t> walls; // collision indices in build order, excluding doors and furnishings
     struct Hearth {
         int room;
         Vec3 origin;
@@ -208,8 +208,9 @@ struct Scene {
     // Distance along the ray to the nearest static obstacle, or `limit` if there is none before it.
     [[nodiscard]] float castRay(Vec3 origin, Vec3 direction, float limit) const;
     // The same with the surface normal; the normal is zero if nothing was hit.
-    [[nodiscard]] bool strikeProp(std::size_t, Vec3 origin, Vec3 direction, float &distance, Vec3 &normal) const;
     [[nodiscard]] Hit strike(Vec3 origin, Vec3 direction, float limit) const;
+    // Whether the ray meets a loose prop before `distance`. Then `distance` becomes the one to the prop.
+    [[nodiscard]] bool strikeProp(std::size_t, Vec3 origin, Vec3 direction, float &distance, Vec3 &normal) const;
 
     // ---- Effects ----
     std::array<gpu::vec4, 8> ripples{}; // ring buffer of x, z, start time, strength
@@ -223,15 +224,16 @@ struct Scene {
 
     // ---- Built once ----
     std::vector<PoolSurface> pools;
-    std::vector<Box> fishFrames;                                // local bounds of each animated swimming pose
     std::array<std::vector<std::size_t>, sector::count> solids; // boxes that can be touched from each sector
-    std::vector<Vec3> ladders;                                  // foot of each ladder
     struct Lift {
         std::size_t collider;
-        float base, offset, delta;
-        float slide{}, startX{}, shift{}, stepX{};
+        float base, startX;      // where its underside and its middle are at the start
+        float offset{}, shift{}; // how far it has gone up, and along X
     };
     std::vector<Lift> lifts;
+    // Puts a door's panel, or a lift, where it is now.
+    void raiseDoor(std::size_t door, float height);
+    void moveLift(Lift &, float up, float along);
     // Four arms with spikes that turn at knee height.
     struct SpikeRotor {
         int room;
@@ -239,7 +241,6 @@ struct Scene {
         float phase;
         Placement pose(float time) const;
         Vec3 lamp(const Placement &pose) const;
-        bool touches(Vec3 feet, float time) const;
     };
     std::vector<SpikeRotor> rotors;
     struct SceneryMount {
@@ -261,7 +262,8 @@ struct Scene {
     std::vector<std::uint32_t> texels; // the skins of all models, 0xAABBGGRR in sRGB
     std::vector<Box> collision;
     std::size_t firstMovingBox{};                 // the static boxes are followed by one box per enemy
-    std::shared_ptr<const Twin> twin;             // the same level in the Rattle worker
+    std::shared_ptr<const rattle::Ticket> twin;   // the same level in the Rattle worker
+    unsigned game{};                              // the number there of the game that this shows
     // Lamps are sorted by sector; lightCounts[r] of them belong to sector r.
     std::vector<gpu::Lamp> lamps;
     std::array<unsigned, sector::count> lightCounts{};

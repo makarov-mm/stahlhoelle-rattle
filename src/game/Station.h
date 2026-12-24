@@ -1,39 +1,42 @@
 #pragma once
-// The state of the game apart from the player's body: doors, enemies, items, weapons, loose props,
-// explosions and the mission.
+// A game apart from the player's body: doors, enemies, items, weapons, loose props, explosions and the mission. The
+// Rattle worker plays it by its rules: play.rs and the files around it in rattle/stahl/src. This side tells it what
+// the player does, and shows what comes of that.
 
 #include "core/Camera.h"
+#include "game/Combat.h"
 #include "game/Deathmatch.h"
 #include "game/Effects.h"
-#include "game/ai/Garrison.h"
-#include "game/Items.h"
+#include "game/Loadout.h"
 #include "levels/Level.h"
-#include "game/Props.h"
+#include "platform/RattleLink.h"
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
-struct Scene;
-
-[[nodiscard]] bool portalOpen(int stage, unsigned keys, const Garrison &garrison);
+struct Movement;
+class Player;
 
 class Station {
   public:
     std::array<float, doorCount> lift{}; // how far each door has risen
-    SectorSet visited = 1;                  // one bit per sector
+    SectorSet visited = 1;               // one bit per sector
     Loadout loadout;
     // Transient challenge rules never enter campaign snapshots.
     bool waves{}, fieldMission{}, noMedkits{}, blackout{};
     float reloadFactor = 1.f;
     unsigned kills{};
-    void setEnemyHealth(float factor) { garrison_.healthFactor = factor; }
-    void setVisibility(float factor) { garrison_.sightFactor = factor; }
+    void setEnemyHealth(float factor) { enemyHealth_ = factor; }
+    void setVisibility(float factor) { visibility_ = factor; }
+    // Returns the size of the wave.
     unsigned startWave(Scene &, Vec3 player, int stage, unsigned number, bool rush);
-    [[nodiscard]] float bossHealth() const { return garrison_.bossHealth(); }
-    [[nodiscard]] unsigned remaining() const { return garrison_.remaining(level()); }
+    // Everybody appears in the first tick after this.
+    void startMatch(Scene &, int level, unsigned seed, bool infection = false, ArenaRules rules = {});
+    [[nodiscard]] float bossHealth() const { return bossHealth_; }
     std::optional<Deathmatch> match;
     std::vector<std::pair<Weapon, Vec3>> botReports;
     std::vector<std::pair<StepSurface, Vec3>> botSteps;
@@ -51,7 +54,6 @@ class Station {
     // One bit per door that is not shut, and per door that is locked.
     [[nodiscard]] DoorSet openDoors() const;
     [[nodiscard]] DoorSet lockedDoors() const;
-    [[nodiscard]] unsigned fallen() const { return garrison_.fallen(); }
     // What the whole game has come to so far.
     struct Score {
         unsigned shots{}, items{};
@@ -63,18 +65,27 @@ class Station {
     // After a portal that is not the last: play goes on in the next level, and the caller sets the player
     // down where it begins.
     void advance();
-    [[nodiscard]] bool portalReady() const;
-    [[nodiscard]] unsigned guardsLeft() const { return garrison_.guardsLeft(level()); }
+    [[nodiscard]] bool portalReady() const { return portalReady_; }
+    // The enemies of the level who are on their feet, those of them who guard the portal, and all who have fallen
+    // on any level.
+    [[nodiscard]] unsigned remaining() const { return tally_.standing; }
+    [[nodiscard]] unsigned guardsLeft() const { return tally_.guards; }
+    [[nodiscard]] unsigned fallen() const { return tally_.fallenAnywhere; }
     static constexpr float pumpCycle = 22.f;
     float pumpSeconds{}, pourProgress{};
     [[nodiscard]] bool atPourControl(const Scene &, const CameraView &) const;
     bool startPour(const Scene &, const CameraView &);
-    [[nodiscard]] float pumpDepth() const;
     [[nodiscard]] bool atPump(const Scene &, const CameraView &) const;
     bool usePump(const Scene &, const CameraView &);
     float protection{}; // seconds of invulnerability left
-    // Advances doors, enemies, items, props and effects by `dt` for a player standing at `feet`.
+    // Advances the game by `dt` for a player standing at `feet`.
     void tick(Scene &scene, Vec3 feet, float dt);
+    // The same with the player's next step after it.
+    void tick(Scene &scene, Player &player, const Movement &input, float dt);
+    // Tells a scene that has been built anew where everything is.
+    void show(Scene &scene);
+    // Something that is no part of the station hurts the player.
+    void hurt(Scene &scene, float damage, Vec3 from);
     // Pulls the trigger; true if a shot went off.
     bool fire(Scene &scene, const CameraView &view);
     // Changes to `weapon` if the player has it and rounds for it; true if the held weapon changed.
@@ -86,72 +97,67 @@ class Station {
     // Updates viewmodel sway, stride bob, landing dip, equip raise and recoil recovery.
     void sway(float dx, float dy, float dt, bool grounded, float verticalSpeed);
     [[nodiscard]] bool viewmodelMoving() const;
+    // How far the player's legs have come, radians: a foot comes down at every multiple of pi.
+    [[nodiscard]] float gait() const { return bobPhase_; }
     // Puts the weapon into the picture: at the right hip of the camera.
     void hold(Scene &scene, const CameraView &view, bool showWeapon = true);
 
   private:
     friend class Checkpoint;
-    friend class Deathmatch;
     friend struct Challenge;
+    friend struct StationCheck;
+    enum class Event : unsigned { Tick = 1, Fire, Call, Hurt, Start, Show, Blast, Harm, Hear, Arrange };
     struct Flash {
         Vec3 at, rgb;
         float life{}, span = 1; // seconds left; seconds it lasts
     };
-    struct Missile { // a rocket or a grenade of the player
-        Vec3 position, velocity;
-        float life{};  // seconds left; not flying at zero
-        float trail{}; // seconds until the next wisp of smoke
-        bool grenade{};
-        int owner{}; // participant in a deathmatch
-    };
-    struct Pack { // what a fallen enemy has left
-        Vec3 at;
-        Kind kind{};
-        bool lies{};
-    };
-    void notify(std::string_view text);
-    void collect(Scene &scene, Vec3 feet);
-    // Leaves a backpack where each of `falls` fell, and empties the list.
-    void drop(std::vector<Combat::Fall> &falls);
-    void flash(Vec3 at, Vec3 rgb, float span);
-    void hurt(float damage, std::optional<Vec3> from = {});
-    // One shot along `direction` as far as `reach`: it wounds an enemy, knocks a prop or leaves a mark.
-    // Returns how far it went.
-    float shot(Scene &scene, Vec3 eye, Vec3 direction, float damage, float reach, int shooter, bool canBounce = false);
-    float nearestFighter(const Scene &, Vec3 eye, Vec3 direction, float reach, int shooter) const;
-    void discharge(Scene &, const CameraView &, Weapon weapon, int shooter);
-    // `share` is the part of the damage that reaches the player.
-    void explode(Scene &scene, Vec3 centre, float radius, float damage, float share = 1, int owner = -1);
-    void fly(Scene &scene, float dt);
+    struct Sight; // something that is shown for a moment
 
-    std::array<bool, doorCount> opening_{};
-    std::array<float, doorCount> phase_{}; // 0 shut .. 1 open
-    Garrison garrison_;
-    Props props_;
-    Effects effects_;
-    std::array<bool, pickupCount> taken_{};
-    std::array<int, pickupCount> remaining_{}; // rounds left in a partly collected ammunition box
-    std::array<Flash, 6> flashes_{};
-    std::array<Missile, kRockets> missiles_{};
-    std::array<Pack, kPacks> packs_{};
-    std::vector<Vec3> detonations_;
-    // Transient contact lists, reused between physics steps and excluded from checkpoint data.
-    std::vector<Props::Walker> walkers_;
-    std::vector<Garrison::Body> standing_;
-    std::vector<Vec3> trodden_; // where the enemies stood a tick ago
-    Vec3 feet_{}, beamFrom_{}, beamEnd_{};
+    // What both sides know, in the order of the messages to the worker.
+    void status(auto &visit) {
+        loadout.fields(visit);
+        visit(protection, elapsed, fade, dead, complete, pumpSeconds, pourProgress, messageLife_, brokenLights_,
+              openPods_, placed_, feet_);
+    }
+    // The beginning of a request about this game.
+    [[nodiscard]] rattle::Writer about(Scene &, Event, Vec3 player);
+    // Sends a request and takes over what has come of it. The player may take a step of `dt` seconds with it.
+    // Returns the worker's answer.
+    unsigned consult(Scene &, const rattle::Writer &request, Player * = nullptr, float dt = 0);
+    void readTally(rattle::Reader &);
+    void readFate(rattle::Reader &, bool over);
+    std::vector<Sight> readSights(rattle::Reader &);
+    void readScene(rattle::Reader &, Scene &);
+    void tick(Scene &, Vec3 feet, float dt, Player *, const Movement &);
+    void present(Scene &, const Sight &);
+    void announce(unsigned message, unsigned detail);
+    void notify(std::string_view text);
+    void flash(Vec3 at, Vec3 rgb, float span);
+    // The arc of the thunderbolt, and the lights of the fight.
+    void light(Scene &, Vec3 feet, float dt);
+    // The swinging cable, the sparks of a broken lamp and the embers of a fire.
     void updateRig(Scene &, Vec3 feet, Vec3 velocity, float dt);
-    bool breachPod(Scene &, unsigned index, bool forceBreak = false);
+
+    std::unique_ptr<rattle::Ticket> game_; // in the worker, after the first request
+    struct Tally {
+        unsigned all, fallen, standing, guards, fallenAnywhere;
+    };
+    Tally tally_{};
+    bool portalReady_{};
+    std::optional<std::size_t> boss_;
+    float bossHealth_{};
+    float enemyHealth_ = 1, visibility_ = 1;
+
+    Effects effects_;
+    std::array<Flash, 6> flashes_{};
+    Vec3 feet_{}, beamFrom_{}, beamEnd_{};
     unsigned brokenLights_{};
     std::uint64_t openPods_{};
-    std::array<float, 64> podDamage_{};
-    float swing_{}, swingRate_{}, incubation_{};
-    unsigned marks_{}, shots_{}, flashHead_{}, packHead_{};
-    float sinceShot_ = 10, messageLife_{}, spin_{}; // seconds; seconds; radians
-    float speed_{};                                 // of the player over the ground, m/s
-    float scald_{};                                 // seconds until hot metal or a rotor hurts again
-    float spare_{};                                 // seconds without a round for any weapon
-    bool briefed_{}, placed_{};
+    float swing_{}, swingRate_{};
+    unsigned marks_{}, shots_{}, flashHead_{};
+    float sinceShot_ = 10, messageLife_{}; // seconds
+    float speed_{};                        // of the player over the ground, m/s
+    bool placed_{};
     // Transient viewmodel feel & quick-switch state (not part of save files).
     Weapon previousWeapon_ = Weapon::Axe;
     float swayX_{}, swayY_{}, bobPhase_{}, bobWeight_{};

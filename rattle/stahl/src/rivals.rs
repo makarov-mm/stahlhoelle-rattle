@@ -198,19 +198,13 @@ pub struct Shot {
     pub right: Vec3,
 }
 
-/// The groups of what is drawn.
-pub mod group {
-    pub const BOT: u32 = 0;
-    pub const MUTANT: u32 = 1;
-    pub const BODY: u32 = 2;
-    pub const SUPPLY: u32 = 3;
-}
-
 /// What has happened in a tick or after a shot.
 pub struct Outcome {
     /// What the player suffers, and where that comes from.
     pub damage: f32,
     pub from: Option<Vec3>,
+    /// Whether somebody has wounded a bot.
+    pub struck: bool,
     /// The first one who has turned into a mutant.
     pub carrier: Option<usize>,
     /// Who has fallen, and by whose hand.
@@ -223,7 +217,7 @@ pub struct Outcome {
     /// Whether the player has a new start.
     pub started: bool,
     /// How things are drawn from now on, by `group` and number.
-    pub drawn: Vec<(u32, usize, Placement)>,
+    pub drawn: Vec<(usize, usize, Placement)>,
 }
 
 impl Outcome {
@@ -231,6 +225,7 @@ impl Outcome {
         Outcome {
             damage: 0.0,
             from: None,
+            struck: false,
             carrier: None,
             falls: Vec::new(),
             steps: Vec::new(),

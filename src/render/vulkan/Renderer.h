@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,9 @@ class Renderer {
     Renderer(const Renderer &) = delete;
     Renderer &operator=(const Renderer &) = delete;
 
+    // Waits until the next frame can be drawn. To be called before the input is read: the frame then answers to what
+    // the player does now, and not to what he did before the wait.
+    void await();
     // Traces one frame, resolves temporal AA / upscaling and presents it.
     bool render(const CameraView &view, VkExtent2D windowSize, const FrameState &state);
     void captureBmp(const std::filesystem::path &path, Thumbnail *preview = nullptr) const;
@@ -67,6 +71,7 @@ class Renderer {
     void createDescriptorSet();
     void createFrames();
     bool rebuildSwapchain(VkExtent2D windowSize, std::uint32_t renderScale);
+    void giveBackImage() noexcept;
     void createDisplayImages(VkExtent2D extent);
     void createTraceImages(VkExtent2D extent);
     void updateImageDescriptors();
@@ -121,11 +126,16 @@ class Renderer {
     // Presentation (native displayExtent_) and internal ray-tracing targets (traceExtent_).
     Swapchain swapchain_;
     bool swapchainValid_ = false;
+    std::optional<std::uint32_t> acquired_; // image of the swapchain that waits for the next frame
     bool vsync_ = true;
     VkExtent2D windowSize_{};
     Image output_;                 // rgba8, native displayExtent_; blitted to the swapchain
     std::array<Image, 2> history_; // rgba16f ping-pong temporal history, native displayExtent_
     Image guide_;                  // rgba32f first-hit data, scaled traceExtent_
+    Image light_;                  // rgba16f layers of light.comp: bounced light and haze, scaled traceExtent_
+    Image glow_;                   // rgba16f levels of glow.comp side by side
+    bool wantsLight_ = false, lightReady_ = false; // indirect light has been asked for; light_ has its full size
+    bool lightGathered_ = false;                   // light_ holds what the last frame has gathered
     Image accumulation_;           // rgba32f ray-traced HDR, scaled traceExtent_
     VkExtent2D displayExtent_{};
     VkExtent2D traceExtent_{};

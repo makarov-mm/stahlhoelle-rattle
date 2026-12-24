@@ -7,6 +7,9 @@ use crate::model::kind;
 
 const FAR: f32 = 24.0; // Nobody notices a shot that passes farther away from the shooter.
 const DODGE: f32 = 1.65;
+// Shares of full health that stop an enemy over time or in a single blow.
+const YIELD: f32 = 0.2;
+const HEAVY: f32 = 0.45;
 
 impl Battle<'_> {
     pub fn wound(&mut self, k: usize, damage: f32) {
@@ -21,22 +24,37 @@ impl Battle<'_> {
         if !self.now.enemies[k].aware {
             self.cry(noise::ALERT, k, at);
         }
+        let whole = self.breed(k).build.health * self.rules.toughness * self.rules.vigour;
         let enemy = &mut self.now.enemies[k];
         enemy.aware = true;
         enemy.struck = STRUCK;
-        if !enraged || health <= 0.0 {
-            enemy.clock = 0.0;
-        }
         if health <= 0.0 {
+            enemy.clock = 0.0;
             enemy.leap = 0.0;
             enemy.mode = mode::DYING;
             // Mutants leave what a dog does.
             let kind = if enemy.mutant > 0 { kind::DOG } else { self.spawn(k).kind };
             self.cry(noise::DEATH, k, at);
             self.events.falls.push((kind, at));
-        } else if !enraged && enemy.leap <= 0.0 && enemy.mode != mode::TRAVERSE {
+            return;
+        }
+        if enraged || enemy.leap > 0.0 || enemy.mode == mode::TRAVERSE {
+            return;
+        }
+        enemy.shaken += damage;
+        if self.rules.brace_time == 0.0
+            || damage >= HEAVY * whole
+            || (enemy.braced <= 0.0 && enemy.shaken >= YIELD * whole)
+        {
             enemy.mode = mode::PAIN;
+            enemy.clock = 0.0;
+            enemy.shaken = 0.0;
+            enemy.braced = self.rules.brace_time;
             self.cry(noise::PAIN, k, at);
+        } else if enemy.mode == mode::DUTY {
+            enemy.mode = mode::HUNT;
+            enemy.clock = 0.0;
+            enemy.rest = 0.0;
         }
     }
 

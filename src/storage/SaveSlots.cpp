@@ -36,12 +36,12 @@ void SaveSlots::refresh(const fs::path &root) {
             e.level = level;
     }
 }
-bool SaveSlots::write(int slot, Player &p, Station &s) {
+bool SaveSlots::write(int slot, Player &p, Station &s, const Scene &scene) {
     if (root_.empty() || slot <= automatic || slot >= count)
         return false;
     const auto dir = folder(slot);
     Checkpoint target(dir);
-    if (!target.save(p, s))
+    if (!target.save(p, s, scene))
         return false;
     auto &entry = entries_[slot];
     entry = {true, s.level() + 1, current};

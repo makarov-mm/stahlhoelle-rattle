@@ -1,29 +1,45 @@
 //! The bytes of requests and replies: 32-bit little-endian words, with floats as their bits. Only a
 //! grid has lists of single bytes.
 
-use crate::bout::{self, Bout};
 use crate::breeds::{Breeds, Build, act};
-use crate::dispatch::{self, Dispatch};
 use crate::enemies::Placement;
+use crate::exchange::{self, Request};
 use crate::geometry::{Obstacle, Rect, Sector, Vec3, vec3};
 use crate::levels::ENTRANCES;
 use crate::model::{LEVELS, MUTANTS, Pickup, Step, World, kind};
 use crate::navigation::Grid;
 use crate::scene::{Arrival, Order, Scene};
+use crate::walker::{Walker, Wish};
 
 /// Raise this with `kProtocol` in `RattleLink.h`.
-const PROTOCOL: u32 = 11;
+const PROTOCOL: u32 = 13;
 
-pub enum Message {
+pub enum Message<'a> {
     Campaign(u32),
-    /// The number of a level that the game doesn't need any longer.
+    /// The number of a level or a game that nobody needs any longer.
     Forget(u32),
     Route(Query),
     Build(Order),
-    Dispatch(Dispatch),
-    Bout(Bout),
-    /// The number of a level whose grid somebody wants to check.
+    Play(Request),
+    /// The number of a game, and that of its level.
+    Save(u32, u32),
+    /// The same with everything that the worker has written about the game.
+    Load(u32, u32, Reader<'a>),
+    Walk(Stroll),
+    /// The number of a level, and the bounds of its fish in each picture.
+    Fish(u32, Vec<Obstacle>),
+    /// The number of a level whose grid somebody wants to check, and that of a match with bots who think.
     Survey(u32),
+    Minds(u32),
+}
+
+/// Somebody who only walks about on a level.
+#[derive(Clone, Copy)]
+pub struct Stroll {
+    pub place: u32,
+    pub walker: Walker,
+    pub wish: Wish,
+    pub dt: f32,
 }
 
 /// Somebody who looks for a way across a level.
@@ -41,6 +57,11 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// Reads a reply that isn't an error.
+    pub fn reply(bytes: &'a [u8]) -> Reader<'a> {
+        Reader { bytes, at: 4 }
+    }
+
     pub fn word(&mut self) -> Step<u32> {
         let at = self.at;
         if self.bytes.len() - at < 4 {
@@ -76,9 +97,14 @@ impl<'a> Reader<'a> {
         let z = self.float()?;
         Ok(vec3(x, y, z))
     }
+
+    /// Whether everything has been read.
+    pub fn finish(&self) -> Step<()> {
+        if self.at == self.bytes.len() { Ok(()) } else { Err("Extra bytes after a request") }
+    }
 }
 
-pub fn read_message(bytes: &[u8]) -> Step<Message> {
+pub fn read_message(bytes: &[u8]) -> Step<Message<'_>> {
     let mut from = Reader { bytes, at: 0 };
     if from.word()? != PROTOCOL {
         return Err("The game and the worker use different protocols. Rebuild both");
@@ -88,15 +114,41 @@ pub fn read_message(bytes: &[u8]) -> Step<Message> {
         2 => Message::Forget(from.word()?),
         3 => Message::Route(read_query(&mut from)?),
         4 => Message::Build(read_order(&mut from)?),
-        5 => Message::Dispatch(dispatch::read(&mut from)?),
-        6 => Message::Bout(bout::read(&mut from)?),
-        7 => Message::Survey(from.word()?),
+        5 => Message::Play(exchange::read(&mut from)?),
+        6 => {
+            let session = from.word()?;
+            Message::Save(session, from.word()?)
+        }
+        7 => {
+            let session = from.word()?;
+            let place = from.word()?;
+            return Ok(Message::Load(session, place, from));
+        }
+        8 => Message::Walk(read_stroll(&mut from)?),
+        9 => read_fish(&mut from)?,
+        10 => Message::Survey(from.word()?),
+        11 => Message::Minds(from.word()?),
         _ => return Err("Unknown kind of request"),
     };
-    if from.at != bytes.len() {
-        return Err("Extra bytes after a request");
-    }
+    from.finish()?;
     Ok(message)
+}
+
+fn read_stroll(from: &mut Reader<'_>) -> Step<Stroll> {
+    let place = from.word()?;
+    let walker = exchange::read_walker(from)?;
+    let wish = exchange::read_wish(from)?;
+    Ok(Stroll { place, walker, wish, dt: from.float()? })
+}
+
+fn read_fish<'a>(from: &mut Reader<'_>) -> Step<Message<'a>> {
+    let place = from.word()?;
+    let mut bounds = Vec::new();
+    for _ in 0..from.count(6)? {
+        let lo = from.vector()?;
+        bounds.push(Obstacle { lo, hi: from.vector()? });
+    }
+    Ok(Message::Fish(place, bounds))
 }
 
 /// The number of a level counted from 1, or 0 for none.
@@ -135,18 +187,6 @@ fn read_build(from: &mut Reader<'_>) -> Step<Build> {
     let half = from.float()?;
     let height = from.float()?;
     Ok(Build { keys, health, half, height })
-}
-
-/// The numbers of obstacles that can move, and where they are now.
-pub fn read_moved(from: &mut Reader<'_>) -> Step<Vec<(usize, Obstacle)>> {
-    let mut moved = Vec::new();
-    for _ in 0..from.count(7)? {
-        let number = from.word()? as usize;
-        let lo = from.vector()?;
-        let hi = from.vector()?;
-        moved.push((number, Obstacle { lo, hi }));
-    }
-    Ok(moved)
 }
 
 fn read_query(from: &mut Reader<'_>) -> Step<Query> {
@@ -239,6 +279,12 @@ pub fn write_error(why: &str) -> Vec<u8> {
 
 pub fn write_done() -> Vec<u8> {
     Writer::new().bytes()
+}
+
+pub fn write_stroll(walker: &Walker) -> Vec<u8> {
+    let mut to = Writer::new();
+    exchange::write_walker(&mut to, walker);
+    to.bytes()
 }
 
 /// Each cell has the number of its floors as a byte. The floors' heights follow, and then their

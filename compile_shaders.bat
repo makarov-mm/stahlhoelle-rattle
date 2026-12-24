@@ -14,8 +14,8 @@ for %%S in (raygen.rgen closesthit.rchit miss.rmiss shadow.rmiss) do (
   "%VULKAN_SDK%\Bin\spirv-val.exe" --target-env vulkan1.2 "%dest%\%%S.spv"
   if errorlevel 1 exit /b 1
 )
-rem The compute tracer, water and display run on any Vulkan 1.1 GPU (SPIR-V 1.3).
-for %%S in (bvh.comp water.comp display.comp) do (
+rem The compute tracer, water, light, glow and display run on any Vulkan 1.1 GPU (SPIR-V 1.3).
+for %%S in (bvh.comp water.comp light.comp glow.comp display.comp) do (
   "%VULKAN_SDK%\Bin\glslangValidator.exe" --target-env vulkan1.1 -V "%~dp0shaders\%%S" -o "%dest%\%%S.spv"
   if errorlevel 1 exit /b 1
   "%VULKAN_SDK%\Bin\spirv-val.exe" --target-env vulkan1.1 "%dest%\%%S.spv"

@@ -12,25 +12,18 @@ struct Loadout {
         return ammo[static_cast<std::size_t>(kind)];
     }
 
-    [[nodiscard]] bool usesAmmo(std::size_t kind) const {
-        for (std::size_t i = 0; i < guns.size(); ++i)
-            if (owned[i] && guns[i].perShot > 0 && static_cast<std::size_t>(guns[i].ammo) == kind)
-                return true;
-        return false;
-    }
-
     [[nodiscard]] int ammunition() const {
         return ammo[static_cast<std::size_t>(gunOf(weapon).ammo)];
     }
 
-    // Visits everything but the keys, in the order of the messages to the Rattle worker.
+    // In the order of the messages to the Rattle worker.
     void fields(auto &visit) {
         visit(health, armour);
         for (int &rounds : ammo)
             visit(rounds);
         for (bool &gun : owned)
             visit(gun);
-        visit(weapon);
+        visit(weapon, keys);
     }
 
     // True if the player has `gun` and the rounds for a shot from it.

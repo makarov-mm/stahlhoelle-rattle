@@ -1,23 +1,51 @@
 #include "app/GameFeedback.h"
 #include "audio/Sound.h"
+#include "game/Player.h"
 #include "game/Station.h"
 #include "levels/LevelThemes.h"
 #include "render/Hud.h"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 namespace {
 constexpr float kEarshot = 10;     // metres at which a noise is half as loud
+constexpr float kStepReach = 24;   // metres from which the steps of an enemy are heard
 constexpr float kPainEvery = .45f; // seconds between two cries of the player
 constexpr float kArcHum = .55f;    // seconds that the hum of the thunderbolt lasts
+constexpr float kHeavyStep = 3.f;  // m/s at which the feet are heard to land
+constexpr float kBonus = .4f;      // seconds for which the picture lights up with something picked up
+constexpr float kFaint = 30.f;     // health below which the heart is heard
+constexpr float kHitMark = .22f, kKillMark = .5f; // seconds for which the sight tells of a hit
 // Where a door is heard from.
 constexpr Vec3 doorway(const Door &door) { return {door.x, door.base + 1.5f, door.z}; }
 constexpr std::array reports{Cue::Swing, Cue::Shot, Cue::Boom,   Cue::Nail,
                              Cue::Nail,  Cue::Lob,  Cue::Launch, Cue::Arc}; // by Weapon
+
+Cue stepCue(StepSurface surface) {
+    return surface == StepSurface::Metal ? Cue::MetalStep : surface == StepSurface::Water ? Cue::WadeStep : Cue::Step;
+}
 } // namespace
 
-Cue GameFeedback::stepCue(StepSurface surface) {
-    return surface == StepSurface::Metal ? Cue::MetalStep : surface == StepSurface::Water ? Cue::WadeStep : Cue::Step;
+bool GameFeedback::walk(Sound &sound, const Scene &scene, Player &player, const Station &station,
+                        const CameraView &view, bool quiet, float dt) {
+    motion.update(view, {player.velocity(), player.grounded(), station.gait()}, dt);
+    const auto tread = [&](float gain) {
+        if (const auto surface = scene.foot_surface(player.position()); surface != StepSurface::Air)
+            sound.play(stepCue(surface), 0, gain);
+    };
+    if (player.takeLeap())
+        sound.play(Cue::Jump);
+    if (const float speed = player.takeLanding(); speed > kHeavyStep) {
+        motion.land(speed);
+        tread(1);
+        sound.play(Cue::Land, 0, std::min(1.f, speed / 12));
+    }
+    const int count = static_cast<int>(station.gait() / std::numbers::pi_v<float>);
+    const bool step = std::exchange(steps, count) != count && player.grounded();
+    if (step)
+        tread(quiet ? .24f : 1.f);
+    return step;
 }
 
 void GameFeedback::update(Sound &sound, Station &station, const Scene &scene, const CameraView &v, float dt, bool fired,
@@ -32,13 +60,12 @@ void GameFeedback::update(Sound &sound, Station &station, const Scene &scene, co
     }
     // What happens somewhere is heard from there: to the side it lies on, fainter with the distance and
     // through a wall, fainter still through a shut door, and not at all from another level.
-    const auto hear = [&](Cue cue, Vec3 at, int variant = 0) {
+    const auto hear = [&](Cue cue, Vec3 at, int variant = 0, float loudness = 1) {
         const Vec3 to = at - v.eye;
-        const float distance = length(to);
-        const float gain =
-            station.soundTransmission(scene, at, v.eye) / (1 + distance * distance / (kEarshot * kEarshot));
+        const float distance = length(to), clarity = station.soundTransmission(scene, at, v.eye);
+        const float gain = loudness * clarity / (1 + distance * distance / (kEarshot * kEarshot));
         if (gain > .015f)
-            sound.play(cue, distance > .5f ? dot(to, normalize(v.right)) / distance : 0, gain, variant);
+            sound.play(cue, distance > .5f ? dot(to, normalize(v.right)) / distance : 0, gain, variant, clarity);
     };
     if (station.pumpSeconds > beforePump)
         hear(Cue::Gate, scene.pump.control, kLevelThemes[levels::Reservoir].doorSound);
@@ -51,6 +78,14 @@ void GameFeedback::update(Sound &sound, Station &station, const Scene &scene, co
         hear(stepCue(surface), at + Vec3{0, .4f, 0});
     station.botSteps.clear();
     Combat combat = std::exchange(station.combat, {});
+    for (const Combat::Step &step : combat.steps) {
+        if (length(step.at - v.eye) > kStepReach)
+            continue;
+        if (const auto surface = scene.foot_surface(step.at); surface != StepSurface::Air)
+            hear(stepCue(surface), step.at);
+        if (step.heavy)
+            hear(Cue::Land, step.at, 0, .6f);
+    }
     // Of several noises of one kind in a frame only the nearest is played, except for attacks.
     std::ranges::sort(combat.heard, {}, [&](const Combat::Heard &heard) { return length(heard.at - v.eye); });
     std::array<bool, static_cast<std::size_t>(Noise::Count)> played{};
@@ -58,10 +93,13 @@ void GameFeedback::update(Sound &sound, Station &station, const Scene &scene, co
         constexpr std::array cues{Cue::Attack, Cue::Pain,   Cue::Fall,     Cue::Sight,
                                   Cue::Blast,  Cue::Bounce, Cue::Ricochet, Cue::Breach}; // by Noise
         const auto noise = static_cast<std::size_t>(heard.noise);
+        if (heard.noise == Noise::Blast)
+            motion.rumble(length(heard.at - v.eye));
         if (!std::exchange(played[noise], heard.noise != Noise::Attack && heard.noise != Noise::Breach))
-            hear(cues[noise], heard.at, heard.voice >= 0 ? heard.voice : static_cast<int>(heard.kind));
+            hear(cues[noise], heard.at, heard.voice);
     }
     const auto level = static_cast<std::size_t>(station.level());
+    bonus = station.taken.empty() ? std::max(0.f, bonus - dt / kBonus) : 1.f;
     for (const Take take : std::exchange(station.taken, {})) {
         constexpr std::array cues{Cue::Health, Cue::Armour, Cue::Ammo, Cue::Weapon, Cue::Key, Cue::Protect}; // by Take
         sound.play(cues[static_cast<std::size_t>(take)], 0, 1, kLevelThemes[level].lockSound);
@@ -74,10 +112,24 @@ void GameFeedback::update(Sound &sound, Station &station, const Scene &scene, co
     if (combat.damage > 0) {
         hurt = 1;
         hurtSource = combat.damageFrom;
+        motion.flinch(v, combat.damage, combat.damageFrom);
         if (sincePain > kPainEvery && !station.dead) {
             sound.play(combat.scalded ? Cue::Burn : Cue::Hurt);
             sincePain = 0;
         }
+    }
+    // A hit is confirmed at the sight, where the player is looking.
+    hit = combat.struck ? 1.f : std::max(0.f, hit - dt / kHitMark);
+    kill = combat.felled ? 1.f : std::max(0.f, kill - dt / kKillMark);
+    if (combat.struck)
+        sound.play(combat.felled ? Cue::Kill : Cue::Hit);
+    // Close to death the heart is heard, faster and louder.
+    const float weakness = playing && !station.dead ? std::clamp(1 - station.loadout.health / kFaint, 0.f, 1.f) : 0.f;
+    faint += (weakness - faint) * (1 - std::exp(-4 * dt));
+    beat = weakness > 0 ? beat + dt * (1 + .7f * weakness) : 1.f;
+    if (weakness > 0 && beat >= 1) {
+        beat = std::fmod(beat, 1.f);
+        sound.play(Cue::Heartbeat, 0, .45f + .55f * weakness);
     }
     // Death and the rift are heard once, as they happen.
     if (std::exchange(wasDead, station.dead) != station.dead && station.dead)
@@ -95,7 +147,11 @@ void GameFeedback::update(Sound &sound, Station &station, const Scene &scene, co
     }
 }
 
-void GameFeedback::damageIndicator(FrameState &state, const CameraView &playerView, bool photoMode) const {
+void GameFeedback::present(FrameState &state, const CameraView &playerView, bool photoMode) const {
+    state.hit = hit;
+    state.kill = kill;
+    state.bonus = photoMode ? 0.f : bonus;
+    state.faint = photoMode ? 0.f : faint * (.5f + .5f * std::exp(-5 * beat));
     state.hurt = photoMode ? 0.f : hurt;
     state.hurtX = state.hurtY = 0.f;
     if (state.hurt > 0.f && hurtSource) {

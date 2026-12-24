@@ -150,10 +150,10 @@ fn fittings(b: &mut Brush<'_>, glow: u32, code: &[u8]) {
 
 /// Builds an incubator with a code on its foot, under a ceiling at `roof`.
 pub fn incubator(b: &mut Brush<'_>, roof: f32, code: &[u8], pod: &Pod) {
-    if b.to.pods >= MOST_PODS {
+    if b.to.pods.len() >= MOST_PODS {
         return;
     }
-    let (slot, id) = (b.to.pods as u32, b.to.pods as f32);
+    let (slot, id) = (b.to.pods.len() as u32, b.to.pods.len() as f32);
     let (base, frame) = (b.f.origin, b.f);
     b.to.pod(&frame, frame.point(vec3(0.0, 0.0, pod.landing)), pod.mature, pod.sealed);
     if !pod.sealed {
@@ -181,7 +181,7 @@ pub fn incubator(b: &mut Brush<'_>, roof: f32, code: &[u8], pod: &Pod) {
 
 /// An incubator that stands in a room, with a number after its series.
 pub fn standing(b: &mut Brush<'_>, roof: f32, series: u8, mature: bool, landing: f32) {
-    let number = b.to.pods + 1;
+    let number = b.to.pods.len() + 1;
     let code = [series, b'-', b'0' + (number / 10) as u8, b'0' + (number % 10) as u8];
     incubator(b, roof, &code, &Pod { mature, sealed: false, landing, mouth: 1.48 });
 }

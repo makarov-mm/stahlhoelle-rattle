@@ -1,4 +1,4 @@
-//! What the fighters of a deathmatch carry. The game's `Items.h` has the same numbers for the campaign.
+//! What the player and the bots carry. The game's `Items.h` has the same numbers.
 
 use crate::geometry::low;
 use crate::model::item;
@@ -8,20 +8,36 @@ pub mod weapon {
     pub const AXE: usize = 0;
     pub const SHOTGUN: usize = 1;
     pub const SUPER_SHOTGUN: usize = 2;
+    pub const NAILGUN: usize = 3;
+    pub const GRENADE_LAUNCHER: usize = 5;
+    pub const ROCKET_LAUNCHER: usize = 6;
     pub const COUNT: usize = 8;
 }
 
 /// The kinds of ammunition: shells, nails, rockets and cells.
 pub const AMMO: usize = 4;
-const SHELLS: usize = 0;
+pub const SHELLS: usize = 0;
 const NAILS: usize = 1;
 const ROCKETS: usize = 2;
 const CELLS: usize = 3;
 
 pub const FULL_HEALTH: f32 = 100.0;
-const MEDKIT: f32 = 25.0;
-const ARMOUR_SUIT: f32 = 100.0;
+pub const MEDKIT: f32 = 25.0;
+pub const ARMOUR_SUIT: f32 = 100.0;
 const ARMOUR_SHARE: f32 = 0.6; // Of every wound that armour takes.
+
+/// What comes out of a weapon.
+#[derive(Clone, Copy)]
+pub enum Fire {
+    Melee,
+    /// One shot along the line of sight, or two next to each other.
+    Ray,
+    TwinRay,
+    Grenade,
+    Rocket,
+    /// Lightning for as long as somebody holds the trigger.
+    Beam,
+}
 
 #[derive(Clone, Copy)]
 pub struct Gun {
@@ -30,26 +46,31 @@ pub struct Gun {
     pub rounds: u32,
     /// The seconds between two shots.
     pub reload: f32,
+    /// Of each ray, or in the middle of the explosion.
+    pub damage: f32,
+    pub fire: Fire,
+    /// Whether it fires for as long as somebody holds the trigger.
+    pub automatic: bool,
 }
 
-const fn gun(ammo: usize, rounds: u32, reload: f32) -> Gun {
-    Gun { ammo, rounds, reload }
+const fn gun(ammo: usize, rounds: u32, reload: f32, damage: f32, fire: Fire, automatic: bool) -> Gun {
+    Gun { ammo, rounds, reload, damage, fire, automatic }
 }
 
 /// By `weapon`.
 pub const GUNS: [Gun; weapon::COUNT] = [
-    gun(SHELLS, 0, 0.48),
-    gun(SHELLS, 1, 0.7),
-    gun(SHELLS, 2, 0.9),
-    gun(NAILS, 1, 0.1),
-    gun(NAILS, 2, 0.1),
-    gun(ROCKETS, 1, 0.6),
-    gun(ROCKETS, 1, 0.85),
-    gun(CELLS, 1, 0.1),
+    gun(SHELLS, 0, 0.48, 16.0, Fire::Melee, false),
+    gun(SHELLS, 1, 0.7, 28.0, Fire::Ray, false),
+    gun(SHELLS, 2, 0.9, 30.0, Fire::TwinRay, false),
+    gun(NAILS, 1, 0.1, 9.0, Fire::Ray, true),
+    gun(NAILS, 2, 0.1, 18.0, Fire::Ray, true),
+    gun(ROCKETS, 1, 0.6, 100.0, Fire::Grenade, false),
+    gun(ROCKETS, 1, 0.85, 110.0, Fire::Rocket, false),
+    gun(CELLS, 1, 0.1, 30.0, Fire::Beam, true),
 ];
 
 /// The rounds in a box of each kind, and the most that somebody can carry.
-const SUPPLIES: [(u32, u32); AMMO] = [(20, 100), (50, 200), (5, 50), (24, 120)];
+pub const SUPPLIES: [(u32, u32); AMMO] = [(20, 100), (50, 200), (5, 50), (24, 120)];
 
 /// The weapon that an item is, if it is one.
 pub fn weapon_of(item: u32) -> Option<usize> {
@@ -98,6 +119,16 @@ impl Kit {
         kit.rounds[SHELLS] = 20;
         kit.weapon = weapon::SHOTGUN;
         kit
+    }
+
+    /// Whether he has a weapon for some ammunition.
+    pub fn uses(&self, ammo: usize) -> bool {
+        for weapon in 0..weapon::COUNT {
+            if self.owned[weapon] && GUNS[weapon].rounds > 0 && GUNS[weapon].ammo == ammo {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether he has a weapon and the rounds for a shot.

@@ -10,7 +10,8 @@ use crate::geometry::{Vec3, high, hypot, low, magnitude, sin, vec3};
 use crate::model::{kind, stage};
 use crate::place::{Place, surface};
 use crate::random::Random;
-use crate::rivals::{Arena, Body, Fighter, Mind, Outcome, Supply, group};
+use crate::rivals::{Arena, Body, Fighter, Mind, Outcome, Supply};
+use crate::session::group;
 
 /// The player and his bots.
 pub const PARTICIPANTS: usize = 6;
@@ -19,7 +20,7 @@ const EARS: f32 = 1.45;
 
 const PROTECTION: f32 = 1.5; // The seconds for which nobody can hurt a new fighter,
 const AWAY: f32 = 2.5; // and those until a fallen one is back.
-const BODIES: usize = 2; // Of each fighter. Another one takes him longer than the oldest lasts.
+pub const BODIES: usize = 2; // Of each fighter. Another one takes him longer than the oldest lasts.
 const LYING: f32 = 5.0; // The seconds until a body crumbles, and until it is gone.
 const GONE: f32 = 6.6;
 const GRAB: f32 = 1.1; // How far a supply can be from the feet of whoever takes it.
@@ -63,6 +64,39 @@ pub struct Turn {
     pub yaw: f32,
     pub dead: bool,
     pub kit: Kit,
+}
+
+#[derive(Clone, Copy)]
+pub struct Wound {
+    pub victim: usize,
+    pub shooter: Option<usize>,
+    pub damage: f32,
+    /// Where it comes from, if not from the shooter himself.
+    pub from: Option<Vec3>,
+}
+
+/// Puts a bot somewhere, without anything on its mind. Only the checks of the game do this.
+#[derive(Clone, Copy)]
+pub struct Scenario {
+    pub who: usize,
+    pub feet: Vec3,
+    pub yaw: f32,
+    /// The seconds for which it is away, can't shoot and stays where it is.
+    pub away: f32,
+    pub reload: f32,
+    pub hold: f32,
+}
+
+/// What happens in a match.
+#[derive(Clone, Copy)]
+pub enum Action {
+    Tick(Turn),
+    /// Somebody has made a noise in a place, which carries as far as this.
+    Hear(usize, Vec3, f32),
+    Harm(Wound),
+    /// The player has not survived the last wound, which he may owe to somebody.
+    Fall(Option<usize>),
+    Arrange(Scenario),
 }
 
 pub struct Contest<'a> {
@@ -177,6 +211,27 @@ pub fn prepare(place: &Place, rules: &Rules) -> Arena {
 impl<'a> Contest<'a> {
     pub fn new(place: &'a mut Place, now: Arena) -> Contest<'a> {
         Contest { place, now, done: Outcome::new() }
+    }
+
+    pub fn happen(&mut self, action: Action) {
+        match action {
+            Action::Tick(turn) => self.tick(&turn),
+            Action::Hear(source, at, range) => self.hear(source, at, range),
+            Action::Harm(it) => self.harm(it.victim, it.shooter, it.damage, it.from),
+            Action::Fall(shooter) => self.fall(0, shooter),
+            Action::Arrange(scenario) => self.arrange(&scenario),
+        }
+    }
+
+    fn arrange(&mut self, scenario: &Scenario) {
+        let it = &mut self.now.fighters[scenario.who];
+        it.feet = scenario.feet;
+        it.yaw = scenario.yaw;
+        it.away = scenario.away;
+        it.shield = 0.0;
+        it.reload = scenario.reload;
+        it.mind = Mind::new();
+        it.mind.detour = scenario.hold;
     }
 
     pub fn over(&self) -> bool {
@@ -334,6 +389,7 @@ impl<'a> Contest<'a> {
             self.done.from = source;
             return;
         }
+        self.done.struck = true;
         it.kit.suffer(damage);
         if shooter.is_some() && shooter != Some(victim) && it.mind.exposed <= 0.0 {
             it.mind.hit_by = shooter;
@@ -487,7 +543,7 @@ impl<'a> Contest<'a> {
                 placement = standing(it.at.plus(0.0, 0.17, 0.0), self.now.clock + it.number as f32);
                 placement.room = Some(it.room);
             }
-            self.done.drawn.push((group::SUPPLY, it.number, placement));
+            self.done.drawn.push((group::ITEM, it.number, placement));
         }
     }
 
@@ -522,7 +578,7 @@ impl<'a> Contest<'a> {
                 };
             }
         }
-        self.done.drawn.push((group::BOT, id - 1, human));
+        self.done.drawn.push((group::ENEMY, id - 1, human));
         if self.now.infection {
             self.done.drawn.push((group::MUTANT, id - 1, mutant));
         }

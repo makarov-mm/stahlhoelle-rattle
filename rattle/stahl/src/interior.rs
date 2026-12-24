@@ -286,7 +286,7 @@ fn furnish_walls(
         let variant = sequence + placed;
         let landing = f.point(vec3(0.0, 0.0, 3.35));
         let incubator = kind != style::PORTAL
-            && to.pods < MOST_PODS
+            && to.pods.len() < MOST_PODS
             && s.roof - s.base >= 4.2
             && placed == 1
             && (room.id + s.level) % 2 == 0

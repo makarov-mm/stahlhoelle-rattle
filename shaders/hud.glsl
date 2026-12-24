@@ -327,6 +327,12 @@ vec3 overlay(vec3 c,vec2 pixel,vec2 size) {
         c=mix(c,vec3(.12,.95,.56)*sqrt(max(luminance,0.)),.66);
         if((frame.state.x&4096u)!=0u)c+=vec3(.45,.02,.08)*smoothstep(.1,.55,length(centre));
     }
+    if(hud.bonus>0.)c+=vec3(.17,.12,.035)*hud.bonus*hud.bonus*(.25+min(.75,2.2*dot(centre,centre)));
+    if(hud.faint>0.) {
+        float rim=min(1.,2.4*dot(centre,centre));
+        c=mix(c,vec3(dot(c,vec3(.3,.59,.11))),.55*hud.faint);
+        c=mix(c,vec3(.16,.004,.004),hud.faint*rim*rim*.85);
+    }
     float hurt=frame.effects.w;
     if(hurt>0. && (frame.state.x&128u)==0u) {
         vec2 hdir=vec2(hud.cameraFx.x,hud.cameraFx.y);
@@ -491,6 +497,14 @@ vec3 overlay(vec3 c,vec2 pixel,vec2 size) {
     } else if(sight==1u) {
         if(d.x<1.5&&d.y<1.5)c=mix(c,vec3(.92,.95,.88),.9);
         else if(d.x<2.5&&d.y<2.5)c=mix(c,vec3(.02),.65);
+    }
+    // Four strokes across the corners of the sight tell of a hit; they leap apart when it was the last.
+    float mark=max(hud.hit,hud.kill);
+    if(mark>0. && sight<2u) {
+        float from=hud.kill>0.?6.+5.*(1.-hud.kill):5.,reach=hud.kill>0.?7.:4.5;
+        float along=.5*(d.x+d.y),off=abs(d.x-d.y);
+        if(along>from && along<from+reach && off<2.4)
+            c=mix(c,off<1.3?(hud.kill>0.?vec3(1.,.36,.13):vec3(.96,.97,.92)):vec3(.02),(off<1.3?.95:.4)*mark);
     }
     return c;
 }

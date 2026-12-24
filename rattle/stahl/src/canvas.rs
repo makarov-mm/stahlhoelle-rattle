@@ -12,35 +12,32 @@ mod part {
     // Shapes.
     pub const BOX: u32 = 3;
     pub const SOLID: u32 = 4;
-    pub const WALL: u32 = 5;
-    pub const BLOCK: u32 = 6;
-    pub const HIDDEN_WALL: u32 = 7;
-    pub const TUBE: u32 = 8;
-    pub const QUAD: u32 = 9;
-    pub const TRIANGLE: u32 = 10;
-    pub const RING: u32 = 11;
-    pub const OVAL: u32 = 12;
-    pub const BEND: u32 = 13;
-    pub const LABEL: u32 = 14;
-    pub const PLAQUE: u32 = 15;
-    pub const MODEL: u32 = 16;
-    pub const SPECIMEN: u32 = 17;
-    pub const LIGHT: u32 = 18;
+    pub const BLOCK: u32 = 5;
+    pub const TUBE: u32 = 6;
+    pub const QUAD: u32 = 7;
+    pub const TRIANGLE: u32 = 8;
+    pub const RING: u32 = 9;
+    pub const OVAL: u32 = 10;
+    pub const BEND: u32 = 11;
+    pub const LABEL: u32 = 12;
+    pub const PLAQUE: u32 = 13;
+    pub const MODEL: u32 = 14;
+    pub const SPECIMEN: u32 = 15;
+    pub const LIGHT: u32 = 16;
     // Things that the game keeps a record of. Of a door, a lift, a casting bed and a pump hall, the
     // next obstacle is the part that moves.
-    pub const DECORATION: u32 = 19;
-    pub const EMITTER: u32 = 20;
-    pub const HEARTH: u32 = 21;
-    pub const POOL: u32 = 22;
-    pub const LADDER: u32 = 23;
-    pub const LIFT: u32 = 24;
-    pub const ROTOR: u32 = 25;
-    pub const POD: u32 = 26;
-    pub const TERMINAL: u32 = 27;
-    pub const RIG: u32 = 28;
-    pub const DOOR: u32 = 29;
-    pub const CASTING: u32 = 30;
-    pub const PUMP: u32 = 31;
+    pub const DECORATION: u32 = 17;
+    pub const EMITTER: u32 = 18;
+    pub const HEARTH: u32 = 19;
+    pub const POOL: u32 = 20;
+    pub const LIFT: u32 = 21;
+    pub const ROTOR: u32 = 22;
+    pub const POD: u32 = 23;
+    pub const TERMINAL: u32 = 24;
+    pub const RIG: u32 = 25;
+    pub const DOOR: u32 = 26;
+    pub const CASTING: u32 = 27;
+    pub const PUMP: u32 = 28;
 }
 
 /// The numbers of the game's `Finish`.
@@ -245,9 +242,36 @@ pub struct Prop {
 pub struct Rotor {
     pub room: usize,
     pub hub: Vec3,
+    /// How far it has turned at the start, in radians.
+    pub phase: f32,
+}
+
+/// A platform that goes up, or `slide` metres along X if that isn't 0.
+#[derive(Clone, Copy)]
+pub struct Lift {
+    /// The number of its obstacle.
+    pub obstacle: usize,
+    /// The height of its underside and the middle of it at the start.
+    pub base: f32,
+    pub start: f32,
+    pub slide: f32,
+}
+
+/// An incubator that something can break out of.
+#[derive(Clone, Copy)]
+pub struct Incubator {
+    pub room: usize,
+    pub centre: Vec3,
+    pub forward: Vec3,
+    /// Where the mutant comes down.
+    pub landing: Vec3,
+    pub mature: bool,
+    /// Whether it stands behind the window of an observation bay.
+    pub behind_wall: bool,
 }
 
 /// The way over the foundry's casting bed, and the bed itself.
+#[derive(Clone, Copy)]
 pub struct Casting {
     pub control: Vec3,
     pub near_stair: Vec3,
@@ -268,21 +292,36 @@ pub struct Pump {
     pub exits: [Vec3; 2],
 }
 
+/// Something that stands in the way until a machine has moved it.
+#[derive(Clone, Copy)]
+pub struct Barrier {
+    pub room: usize,
+    pub obstacle: usize,
+}
+
 /// Collects the parts of a level as words: the number of the kind of part, and what the game needs
 /// to build it. It also keeps what has to be known about the parts later.
 pub struct Canvas {
     pub words: Vec<u32>,
     pub obstacles: Vec<Obstacle>,
-    /// The numbers of the obstacles that are panels of doors, and of those that ring under steps.
+    /// The numbers of the obstacles that are panels of doors, of those that ring under steps, and of
+    /// the rooms' outer walls.
     pub panels: Vec<usize>,
     pub decks: Vec<usize>,
+    pub walls: Vec<usize>,
     pub props: Vec<Prop>,
+    pub ladders: Vec<Vec3>,
+    pub lifts: Vec<Lift>,
     pub rotors: Vec<Rotor>,
     /// The water with its room.
     pub pools: Vec<(usize, Pool)>,
-    pub pods: usize,
+    pub pods: Vec<Incubator>,
+    /// The lamp over the first landing of each level, with its room.
+    pub rigs: Vec<(usize, Vec3)>,
     pub pump: Option<Pump>,
-    lifts: u32,
+    /// The gate in the pump hall's race.
+    pub gate: Option<Barrier>,
+    pub casting: Option<(Casting, Barrier)>,
     decorations: u32,
     /// The incubator to which sounds and decorations belong, counted from 1.
     owner: u32,
@@ -303,12 +342,17 @@ impl Canvas {
             obstacles: Vec::new(),
             panels: Vec::new(),
             decks: Vec::new(),
+            walls: Vec::new(),
             props: Vec::new(),
+            ladders: Vec::new(),
+            lifts: Vec::new(),
             rotors: Vec::new(),
             pools: Vec::new(),
-            pods: 0,
+            pods: Vec::new(),
+            rigs: Vec::new(),
             pump: None,
-            lifts: 0,
+            gate: None,
+            casting: None,
             decorations: 0,
             owner: 0,
             room: 0,
@@ -455,8 +499,8 @@ impl Canvas {
 
     /// A solid piece of the room's outer wall.
     pub fn wall(&mut self, finish: u32, centre: Vec3, size: Vec3) {
-        self.cuboid(part::WALL, finish, centre, size);
-        self.occupy(finish, centre, size);
+        self.walls.push(self.obstacles.len());
+        self.solid(finish, centre, size);
     }
 
     /// An obstacle that can't be seen, between two corners.
@@ -466,7 +510,8 @@ impl Canvas {
 
     /// The obstacle of an outer wall whose panels are drawn as boxes.
     pub fn hidden_wall(&mut self, a: Vec3, b: Vec3) {
-        self.corners(part::HIDDEN_WALL, a, b);
+        self.walls.push(self.obstacles.len());
+        self.block(a, b);
     }
 
     pub fn tube(&mut self, finish: u32, a: Vec3, b: Vec3, radius: f32, sides: u32) {
@@ -625,27 +670,27 @@ impl Canvas {
 
     /// A place to climb up to 3.15 m, towards -Z.
     pub fn climb(&mut self, foot: Vec3) {
-        self.words.push(part::LADDER);
-        self.vector(foot);
+        self.ladders.push(foot);
     }
 
     /// The next parts are a platform that goes up, or `slide` metres along X.
     pub fn lift(&mut self, base: Vec3, slide: f32) {
-        let slot = self.lifts;
-        self.lifts += 1;
+        let slot = self.lifts.len() as u32;
+        let obstacle = self.obstacles.len();
+        self.lifts.push(Lift { obstacle, base: base.y, start: base.x, slide });
         self.words.push(part::LIFT);
         self.vector(base);
-        self.float(slide);
         self.group(motion::LIFT, slot, vec3(0.0, 0.0, 0.0));
     }
 
     /// The next parts turn around the origin of a spiked machine.
     pub fn rotor(&mut self, hub: Vec3) {
         let (room, slot) = (self.room, self.rotors.len());
-        self.rotors.push(Rotor { room, hub });
+        let phase = 0.71 * (room % 11) as f32 + slot as f32;
+        self.rotors.push(Rotor { room, hub, phase });
         self.words.push(part::ROTOR);
         self.vector(hub);
-        self.float(0.71 * (room % 11) as f32 + slot as f32);
+        self.float(phase);
         self.group(motion::SPIKE_ROTOR, slot as u32, vec3(0.0, 0.0, 0.0));
     }
 
@@ -656,8 +701,10 @@ impl Canvas {
         self.vector(landing);
         self.words.push(mature as u32);
         self.words.push(behind_wall as u32);
-        self.pods += 1;
-        self.owner = self.pods as u32;
+        let room = self.room;
+        let (centre, forward) = (frame.origin, frame.n);
+        self.pods.push(Incubator { room, centre, forward, landing, mature, behind_wall });
+        self.owner = self.pods.len() as u32;
     }
 
     /// The mutant in the incubator. The game knows which kind breaks out.
@@ -680,6 +727,8 @@ impl Canvas {
 
     /// The tube of the lamp over a level's first landing.
     pub fn rig(&mut self, lamp: Vec3) {
+        let room = self.room;
+        self.rigs.push((room, lamp));
         self.words.push(part::RIG);
         self.vector(lamp);
     }
@@ -697,15 +746,18 @@ impl Canvas {
         for place in [it.control, it.near_stair, it.far_stair, it.across, it.ascent, it.channel.lo, it.channel.hi] {
             self.vector(place);
         }
+        self.casting = Some((*it, self.barrier()));
+    }
+
+    /// The next obstacle, which a machine moves.
+    pub fn barrier(&self) -> Barrier {
+        Barrier { room: self.room, obstacle: self.obstacles.len() }
     }
 
     /// The next water belongs to the pump hall, and the next obstacle is its gate, if it has one.
     pub fn pump(&mut self, it: &Pump) {
         self.words.push(part::PUMP);
-        for place in [it.centre, it.control, it.overlook, it.lower_cache] {
-            self.vector(place);
-        }
-        for place in [it.landings[0], it.landings[1], it.exits[0], it.exits[1]] {
+        for place in [it.centre, it.control, it.overlook, it.lower_cache, it.landings[0], it.landings[1]] {
             self.vector(place);
         }
         self.pump = Some(*it);

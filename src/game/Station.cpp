@@ -1,6 +1,7 @@
-#include "levels/Objectives.h"
 #include "game/Station.h"
 
+#include "game/Player.h"
+#include "levels/Objectives.h"
 #include "world/Scene.h"
 
 #include <algorithm>
@@ -9,44 +10,90 @@
 #include <utility>
 
 namespace {
-
-constexpr float kOpenWithin = 3.4f, kStayOpenWithin = 4.6f;         // metres; the gap between them prevents chatter
-constexpr float kOpenRate = 1.36f, kCloseRate = 1.04f;              // of the full travel per second
-constexpr float kStorey = 3.f;                                      // a door ignores somebody on a deck above it
-constexpr float kGrab = .9f;                                        // metres at which an item is picked up
-constexpr float kReach = 120.f;                                     // of a shot, metres
-constexpr float kMessageLife = 3.5f, kFlashLife = .07f;             // seconds
+constexpr float kMessageLife = 3.5f;                                // seconds
 constexpr float kGunRight = .37f, kGunLift = .04f, kGunAhead = .2f; // metres from the eye to the origin of the weapon
 constexpr float kGunYaw = .21f, kGunPitch = .07f;                   // radians it is turned to the right and upwards
-constexpr float kSpread = .035f;                                    // between the barrels of the super shotgun, radians
-constexpr float kRocketLife = 6, kBlastLife = .45f;                 // seconds
-constexpr float kOwnShare = .5f;                                    // of his own rocket that the player suffers
-constexpr float kFadeTime = 1.8f;                                   // seconds for the picture to go dark in the portal
-constexpr float kPlayerRadius = .42f, kPlayerHeight = 1.7f;         // of the body that pushes props aside
-constexpr float kGrenadeBounce = .45f, kGravity = 9.8f;
-constexpr Vec3 kMuzzleFlash{22, 13, 5}, kImpactFlash{6, 4, 1.5f}, kBlastFlash{110, 52, 14}, kExhaust{7, 3, .8f},
-    kArcFlash{6, 12, 26}, kWoundFlash{16, 2.2f, 1.4f}, kAcidFlash{4.f, 16.f, .65f};
-constexpr Vec3 kChest{0, .9f, 0};
+constexpr Vec3 kExhaust{7, 3, .8f};
 
-// The rounds in the backpack of each kind of enemy, by Ammo; a dog carries nothing.
-constexpr std::array<std::array<int, static_cast<std::size_t>(Ammo::Count)>, breeds.size()> kPackRounds{{
-    {4, 0, 0, 6},    // Enforcer
-    {},              // Dog
-    {6, 0, 0, 0},    // Grunt
-    {4, 10, 0, 0},   // Knight
-    {4, 0, 2, 0},    // Ogre
-    {6, 15, 0, 0},   // Fiend
-    {6, 15, 0, 0},   // HellKnight
-    {8, 15, 2, 8},   // Shambler
-    {10, 25, 3, 12}, // Shambler
-}};
+// By difficulty: the seconds for which only a heavy blow can stop an enemy again, and the player's share of a wound.
+constexpr std::array kBraceTime{0.f, .7f, 1.1f, 1.5f}, kPain{.6f, 1.f, 1.35f, 1.8f};
 
+// The numbers of `message` and `take` in session.rs, and of arms.rs.
+enum class Message : unsigned {
+    None,
+    Briefing,
+    Rounds,
+    Weapon,
+    Health,
+    Armour,
+    Ward,
+    Key,
+    Backpack,
+    Breach,
+    StartPour,
+    Guards,
+    FindKey,
+    Locked,
+    Spoil,
+    Turned,
+    Fell,
+    Fragged
+};
+static_assert(int(Take::Health) == 0 && int(Take::Armour) == 1 && int(Take::Ammo) == 2 && int(Take::Weapon) == 3 &&
+              int(Take::Key) == 4 && int(Take::Ward) == 5 && int(Take::Count) == 6);
+// MISSILES and PACKS in session.rs, and MOST_SHOTS in enemies.rs.
+static_assert(kRockets == 6 && kPacks == 12 && kBolts == 8);
+static_assert([] {
+    constexpr std::array ammo{0, 0, 0, 1, 1, 2, 2, 3}, rounds{0, 1, 2, 1, 2, 1, 1, 1};
+    constexpr std::array reload{.48f, .7f, .9f, .1f, .1f, .6f, .85f, .1f};
+    constexpr std::array damage{16.f, 28.f, 30.f, 9.f, 18.f, 100.f, 110.f, 30.f};
+    for (std::size_t i = 0; i < guns.size(); ++i)
+        if (int(guns[i].ammo) != ammo[i] || guns[i].perShot != rounds[i] || guns[i].reload != reload[i] ||
+            guns[i].damage != damage[i])
+            return false;
+    constexpr std::array box{20, 50, 5, 24}, most{100, 200, 50, 120};
+    for (std::size_t i = 0; i < supplies.size(); ++i)
+        if (supplies[i].box != box[i] || supplies[i].most != most[i])
+            return false;
+    return kMaxHealth == 100 && kArmourSuit == 100;
+}());
+
+Placement readPlacement(rattle::Reader &from) {
+    Placement placement;
+    from(placement.shown, placement.frame);
+    placement.room = static_cast<int>(from.below(sectors.size() + 1)) - 1;
+    from(placement.origin, placement.x, placement.y, placement.z);
+    return placement;
+}
 } // namespace
+
+// The numbers of `effect` in session.rs. `at`, `way` and `value` mean something else for each kind.
+struct Station::Sight {
+    enum class Kind {
+        Blood,
+        Sparks,
+        Splinters,
+        Smoke,
+        Ricochet,
+        Tracer,
+        Arc,
+        Burst,
+        Shell,
+        Crack,
+        Breach,
+        Flash,
+        Scorch,
+        Count
+    };
+    Kind kind;
+    Vec3 at, way;
+    float value;
+};
 
 DoorSet Station::openDoors() const {
     DoorSet mask;
-    for (std::size_t i = 0; i < phase_.size(); ++i)
-        mask.set(i, phase_[i] > 0);
+    for (std::size_t i = 0; i < lift.size(); ++i)
+        mask.set(i, lift[i] > 0);
     return mask;
 }
 
@@ -59,282 +106,387 @@ DoorSet Station::lockedDoors() const {
     return mask;
 }
 
-void Station::drop(std::vector<Combat::Fall> &falls) {
-    kills += static_cast<unsigned>(falls.size());
-    for (const Combat::Fall &fall : falls) {
-        if (fall.kind == Kind::Tarspawn)
-            detonations_.push_back(fall.at + Vec3{0, .45f, 0});
-        const auto &rounds = kPackRounds[static_cast<std::size_t>(fall.kind)];
-        for (std::size_t kind = 0; kind < rounds.size(); ++kind) {
-            if (rounds[kind] <= 0)
-                continue;
-            if (!loadout.usesAmmo(kind) || loadout.ammo[kind] * 3 >= supplies[kind].most * 2)
-                continue;
-            packs_[packHead_++ % packs_.size()] = {fall.at, fall.kind, true};
-            break;
-        }
-    }
-    falls.clear();
+// ---- Messages to the worker ----
+
+rattle::Writer Station::about(Scene &scene, Event event, Vec3 at) {
+    const bool fresh = !game_;
+    if (fresh)
+        game_ = std::make_unique<rattle::Ticket>(rattle::Ticket::next());
+    rattle::Writer to(rattle::Request::Play);
+    to(game_->id(), scene.twin->id(), fresh, std::exchange(scene.game, game_->id()) != game_->id());
+    status(to);
+    const auto skill = static_cast<unsigned>(difficulty);
+    to(enemyHealthScale(), enemyHealth_, visibility_, kPain[skill], kBraceTime[skill],
+       shellBox[sectors[sectorAt(at)].level], waves, fieldMission, noMedkits, blackout);
+    // Where the player looks, and the time that the game has skipped, only count in a match.
+    const Vec3 ahead = match ? scene.placements[scene.slots.body].x : Vec3{};
+    to(std::atan2(ahead.z, ahead.x), match && event == Event::Tick ? match->takeSkipped() : 0.f, event);
+    return to;
 }
+
+unsigned Station::consult(Scene &scene, const rattle::Writer &request, Player *player, float dt) {
+    const bool over = complete || dead, left = complete;
+    const auto reply = rattle::exchange(request.bytes);
+    auto from = rattle::Reader::reply(reply);
+    const auto answer = from.word();
+    status(from);
+    readTally(from);
+    readFate(from, over);
+    if (complete && !left)
+        message = std::format("ENEMIES {} OF {}    TIME {}:{:02}", tally_.fallen, tally_.all,
+                              static_cast<int>(elapsed) / 60, static_cast<int>(elapsed) % 60);
+    const auto sights = readSights(from);
+    readScene(from, scene);
+    if (from.flag())
+        player->follow(from, dt);
+    if (from.flag())
+        match.value().read(from);
+    from.finish();
+    for (const Sight &sight : sights)
+        present(scene, sight);
+    return answer;
+}
+
+void Station::readTally(rattle::Reader &from) {
+    from(tally_.all, tally_.fallen, tally_.standing, tally_.guards, tally_.fallenAnywhere, portalReady_);
+    boss_.reset();
+    bossHealth_ = 0;
+    if (from.flag()) {
+        boss_ = from.below(spawns.size());
+        from(bossHealth_);
+    }
+}
+
+// What has happened to the player. The last message fades unless the game was already over.
+void Station::readFate(rattle::Reader &from, bool over) {
+    const float damage = from.real();
+    combat.damage += damage;
+    score.wounds += damage;
+    if (from.flag())
+        combat.damageFrom = from.vector();
+    combat.scalded |= from.flag();
+    combat.struck |= from.flag();
+    combat.felled |= from.flag();
+    recoil += from.real();
+    kills += from.word();
+    score.items += from.word();
+    if (const auto door = from.below(doorCount + 1))
+        refused = static_cast<int>(door) - 1;
+    if (const auto text = from.word(), detail = from.word(); text)
+        announce(text, detail);
+    else if (messageLife_ <= 0 && !over)
+        message.clear();
+    // Another weapon is raised into the picture.
+    if (from.flag())
+        equip_ = 1;
+    if (const auto stowed = from.below(guns.size() + 1))
+        previousWeapon_ = static_cast<Weapon>(stowed - 1);
+    if (from.flag()) {
+        match.value().playerSpawn = feet_;
+        sinceShot_ = 10;
+        recoil = 0;
+    }
+    for (auto left = from.count(); left > 0; --left)
+        from(taken.emplace_back());
+}
+
+std::vector<Station::Sight> Station::readSights(rattle::Reader &from) {
+    for (auto left = from.count(5); left > 0; --left) {
+        auto &heard = combat.heard.emplace_back();
+        from(heard.noise, heard.at, heard.voice);
+    }
+    for (auto left = from.count(4); left > 0; --left) {
+        auto &step = combat.steps.emplace_back();
+        from(step.at, step.heavy);
+    }
+    for (auto left = from.count(4); left > 0; --left) {
+        auto &[weapon, at] = botReports.emplace_back();
+        from(weapon, at);
+    }
+    for (auto left = from.count(4); left > 0; --left) {
+        auto &[surface, at] = botSteps.emplace_back();
+        from(surface, at);
+    }
+    std::vector<Sight> sights(from.count(8));
+    for (auto &[kind, at, way, value] : sights)
+        from(kind, at, way, value);
+    return sights;
+}
+
+// Where everything is now that has moved.
+void Station::readScene(rattle::Reader &from, Scene &scene) {
+    if (scene.brokenLights != brokenLights_ || scene.openPods != openPods_) {
+        scene.brokenLights = brokenLights_;
+        scene.openPods = openPods_;
+        ++scene.revision;
+    }
+    scene.setPour(pourProgress);
+    scene.setPumpDepth(from.real());
+    for (auto left = from.count(2); left > 0; --left) {
+        const auto door = from.below(doorCount);
+        lift[door] = from.real();
+        scene.raiseDoor(door, lift[door]);
+    }
+    if (from.count(2) != scene.lifts.size())
+        throw std::runtime_error("Lifts of another level from the Rattle worker");
+    for (auto &platform : scene.lifts) {
+        const float up = from.real();
+        scene.moveLift(platform, up, from.real());
+    }
+    for (auto left = from.count(7); left > 0; --left) {
+        Box &box = scene.collision.at(scene.firstMovingBox + from.below(spawns.size()));
+        from(box.lo, box.hi);
+    }
+    // The groups of session.rs.
+    const auto &slots = scene.slots;
+    const std::array<unsigned, 8> groups{slots.enemies, slots.infected, slots.corpses, slots.items,
+                                         slots.packs,   slots.props,    slots.rockets, slots.bolts};
+    for (auto left = from.count(17); left > 0; --left) {
+        const unsigned slot = groups[from.below(groups.size())] + from.below(scene.placements.size());
+        const Placement placement = readPlacement(from);
+        if (slot >= scene.placements.size())
+            throw std::runtime_error("Number out of range in a reply from the Rattle worker");
+        scene.place(slot, placement);
+    }
+}
+
+void Station::tick(Scene &scene, Vec3 feet, float dt) { tick(scene, feet, dt, nullptr, {}); }
+
+void Station::tick(Scene &scene, Player &player, const Movement &input, float dt) {
+    tick(scene, player.position(), dt, &player, input);
+}
+
+void Station::tick(Scene &scene, Vec3 feet, float dt, Player *player, const Movement &input) {
+    if (scene.freezeFx)
+        return;
+    const Vec3 walked = placed_ && dt > 0 ? (feet - feet_) * (1 / dt) : Vec3{};
+    speed_ = std::hypot(walked.x, walked.z);
+    visited.set(sectorAt(feet));
+    sinceShot_ += dt;
+    updateRig(scene, feet, walked, dt);
+    // Ripples and footprints hold still after the mission, but whatever flies about when the player falls comes down.
+    const bool live = !complete && (!dead || match), falls = dead && !match;
+    auto request = about(scene, Event::Tick, feet);
+    request(dt, feet, player != nullptr);
+    if (player) {
+        player->fields(request);
+        input.fields(request);
+    }
+    consult(scene, request, player, dt);
+    if (live)
+        scene.rippleClock = std::fmod(scene.rippleClock + dt, 7200.f);
+    if (live || falls)
+        effects_.tick(scene, dt);
+    if (live)
+        effects_.track(scene, feet, walked, dt);
+    light(scene, feet, dt);
+}
+
+void Station::show(Scene &scene) { consult(scene, about(scene, Event::Show, feet_)); }
+
+void Station::hurt(Scene &scene, float damage, Vec3 from) {
+    auto request = about(scene, Event::Hurt, feet_);
+    request(damage, from);
+    consult(scene, request);
+}
+
+unsigned Station::startWave(Scene &scene, Vec3 player, int stage, unsigned number, bool rush) {
+    waves = true;
+    protection = 2.f;
+    message.clear();
+    auto request = about(scene, Event::Call, player);
+    request(stage, player, number, rush);
+    return consult(scene, request);
+}
+
+void Station::startMatch(Scene &scene, int level, unsigned seed, bool infection, ArenaRules rules) {
+    match.emplace(infection);
+    auto request = about(scene, Event::Start, kArrivals[level].feet);
+    request(level, seed, infection, std::clamp(rules.minutes, 1, 30) - 1,
+            std::clamp(rules.bots, 1, Deathmatch::botCount) - 1, std::clamp(rules.skill, 0, 2), kArrivals[level].feet);
+    consult(scene, request);
+}
+
+bool Station::fire(Scene &scene, const CameraView &view) {
+    const Gun &gun = gunOf(loadout.weapon);
+    if (complete || dead || sinceShot_ < gun.reload * reloadFactor || !loadout.ready(loadout.weapon))
+        return false;
+    auto request = about(scene, Event::Fire, feet_);
+    request(view.eye, view.forward, view.right, view.up);
+    if (!consult(scene, request))
+        return false;
+    sinceShot_ = 0;
+    ++shots_;
+    ++score.shots;
+    recoil += gun.kick;
+    kickBack_ = std::min(.085f, kickBack_ + .018f + gun.kick * .85f);
+    return true;
+}
+
+// ---- What the player is told and shown ----
 
 void Station::notify(std::string_view text) {
     message = text;
     messageLife_ = kMessageLife;
 }
 
+void Station::announce(unsigned text, unsigned detail) {
+    const auto name = [](unsigned fighter) { return Deathmatch::names.at(fighter); };
+    switch (static_cast<Message>(text)) {
+    case Message::Briefing:
+        message = kArrivals.at(detail).notice;
+        break;
+    case Message::Rounds:
+        message = supplies.at(detail).name;
+        break;
+    case Message::Weapon:
+        message = std::format("{} - KEY {}", guns.at(detail).name, detail + 1);
+        break;
+    case Message::Health:
+        message = "HEALTH";
+        break;
+    case Message::Armour:
+        message = "ARMOUR";
+        break;
+    case Message::Ward:
+        message = "INVULNERABILITY - 30 SECONDS";
+        break;
+    case Message::Key:
+        message = kKeyFound;
+        break;
+    case Message::Backpack:
+        message = "BACKPACK";
+        break;
+    case Message::Breach:
+        message = "CONTAINMENT BREACH";
+        break;
+    case Message::StartPour:
+        message = "START THE POUR AT THE AMBER CONTROL";
+        break;
+    case Message::Guards:
+        message = "PORTAL SEALED - DEFEAT THE GUARDS";
+        break;
+    case Message::FindKey:
+        message = "PORTAL SEALED - FIND THE KEY";
+        break;
+    case Message::Locked:
+        message = kKeyMissing.at(detail);
+        break;
+    case Message::Spoil: {
+        const auto item = static_cast<Item>(detail);
+        const auto weapon = std::ranges::find(weaponItems, item);
+        message = weapon != weaponItems.end() ? guns[1 + (weapon - weaponItems.begin())].name
+                  : item == Item::Armour      ? "ARMOUR"
+                  : item == Item::Health      ? "HEALTH"
+                                              : "AMMO";
+        break;
+    }
+    case Message::Turned:
+        message = std::format("{} TURNED - SURVIVE", name(detail));
+        break;
+    case Message::Fell:
+        message = std::format("{} FELL", name(detail));
+        break;
+    case Message::Fragged:
+        message = std::format("{} FRAGGED {}", name(detail / 8), name(detail % 8));
+        break;
+    default:
+        throw std::runtime_error("Unknown message from the Rattle worker");
+    }
+}
+
 void Station::flash(Vec3 at, Vec3 rgb, float span) { flashes_[flashHead_++ % flashes_.size()] = {at, rgb, span, span}; }
 
-void Station::hurt(float damage, std::optional<Vec3> from) {
-    if (dead || protection > 0 || damage <= 0)
+void Station::present(Scene &scene, const Sight &sight) {
+    const auto &[kind, at, way, value] = sight;
+    const auto count = static_cast<unsigned>(value);
+    switch (kind) {
+    case Sight::Kind::Blood:
+        return effects_.bleed(at, way, value > 0 ? WoundFluid::Acid : WoundFluid::Blood);
+    case Sight::Kind::Sparks:
+        return effects_.sparks(at, way, count);
+    case Sight::Kind::Splinters:
+        return effects_.splinter(at, way, count);
+    case Sight::Kind::Smoke:
+        return effects_.smoke(at, value);
+    case Sight::Kind::Ricochet:
+        return effects_.ricochet(at, way);
+    case Sight::Kind::Tracer:
+        return effects_.tracer(at, way);
+    case Sight::Kind::Arc:
+        beamFrom_ = at;
+        beamEnd_ = way;
         return;
-    // Armour takes its share of every wound for as long as it lasts.
-    damage *= std::array{.6f, 1.f, 1.35f, 1.8f}[static_cast<unsigned>(difficulty)];
-    const float absorbed = std::min(loadout.armour, damage * kArmourShare);
-    effects_.bleed(feet_ + kChest, {0, .6f, 0});
-    loadout.armour -= absorbed;
-    loadout.health -= damage - absorbed;
-    combat.damage += damage;
-    if (from)
-        combat.damageFrom = *from;
-    score.wounds += damage;
-    dead = dead || loadout.health <= 0;
+    case Sight::Kind::Burst:
+        return effects_.burst(at, value);
+    case Sight::Kind::Shell:
+        return effects_.eject(at, way);
+    case Sight::Kind::Crack:
+        return effects_.crackCapsule(scene, at, way, value > 0);
+    case Sight::Kind::Breach:
+        return effects_.breachCapsule(scene, at, way, value > 0);
+    case Sight::Kind::Flash:
+        return flash(at, way, value);
+    case Sight::Kind::Scorch: {
+        Placement mark{.shown = true, .room = sectorAt(at)};
+        mark.aim(at, way);
+        mark.y = mark.y * value;
+        mark.z = mark.z * value;
+        return scene.place(scene.slots.marks + scene.decal_slot(scene.slots.marks, kMarks, marks_, at), mark);
+    }
+    case Sight::Kind::Count:
+        return;
+    }
 }
 
-void Station::collect(Scene &scene, Vec3 feet) {
-    const int stage = level();
-    const auto stock = [&](Ammo kind, int *remainder = nullptr) {
-        const Supply &supply = supplies[static_cast<std::size_t>(kind)];
-        int &rounds = loadout.rounds(kind);
-        if (rounds >= supply.most)
-            return false;
-        const int full = kind == Ammo::Shells ? shellBox[stage] : supply.box;
-        const int available = remainder && *remainder > 0 ? *remainder : full;
-        const int amount = std::min(supply.most - rounds, available);
-        rounds += amount;
-        if (remainder)
-            *remainder = available - amount;
-        notify(supply.name);
-        return true;
+void Station::light(Scene &scene, Vec3 feet, float dt) {
+    // ---- The arc of the thunderbolt lasts as long as its last discharge ----
+    const bool arcing = loadout.weapon == Weapon::Thunderbolt && sinceShot_ < .13f && !complete && !dead;
+    Placement arc{.shown = arcing};
+    if (arcing) {
+        arc.aim(beamFrom_, beamEnd_ - beamFrom_);
+        arc.x = arc.x * length(beamEnd_ - beamFrom_);
+        // It writhes: the cross-section changes from tick to tick.
+        const float wobble = 1 + .8f * std::sin(elapsed * 97);
+        arc.y = arc.y * wobble;
+        arc.z = arc.z * (2 - wobble);
+    }
+    scene.place(scene.slots.beam, arc);
+
+    // ---- Lights of the fight: flashes fade, rockets, bosses and enemy fire glow ----
+    scene.flashes.clear();
+    for (Flash &flash : flashes_) {
+        if (flash.life <= 0)
+            continue;
+        const Vec3 rgb = flash.rgb * (flash.life / flash.span);
+        flash.life -= dt;
+        scene.flashes.push_back({{flash.at.x, flash.at.y, flash.at.z, .12f}, {rgb.x, rgb.y, rgb.z, 0}, {}});
+    }
+    const auto glow = [&](const gpu::Lamp &lamp) {
+        if (scene.flashes.size() < gpu::kFlashes)
+            scene.flashes.push_back(lamp);
     };
-    const auto arm = [&](Weapon weapon, int boxes = 1) {
-        if (loadout.owned[static_cast<std::size_t>(weapon)])
-            return false;
-        for (int b = 0; b < boxes; ++b)
-            stock(gunOf(weapon).ammo);
-        loadout.owned[static_cast<std::size_t>(weapon)] = true;
-        if (loadout.weapon != weapon) {
-            previousWeapon_ = loadout.weapon;
-            equip_ = 1.f;
-        }
-        loadout.weapon = weapon;
-        notify(std::format("{} - KEY {}", gunOf(weapon).name, static_cast<int>(weapon) + 1));
-        return true;
-    };
-    for (std::size_t i = 0; i < pickups.size(); ++i) {
-        const Pickup &pickup = pickups[i];
-        if (sectors[pickupRooms[i]].level != stage)
-            continue;
-        if (pickupRooms[i] == scene.pump.room && pickup.at.y < sectors[scene.pump.room].base - 1.f &&
-            scene.pump.depth < .8f) {
-            scene.place(scene.slots.items + static_cast<unsigned>(i), {});
-            continue;
-        }
-        const auto weaponItem = std::ranges::find(weaponItems, pickup.item);
-        if (weaponItem != weaponItems.end() && loadout.owned[1 + (weaponItem - weaponItems.begin())]) {
-            scene.place(scene.slots.items + static_cast<unsigned>(i), {});
-            continue;
-        }
-        const Vec3 d = feet - pickup.at;
-        bool take = !taken_[i] && std::hypot(d.x, d.z) < kGrab && std::abs(d.y) < 1.2f;
-        if (take)
-            switch (pickup.item) {
-            case Item::Health:
-                if ((take = !noMedkits && loadout.health < kMaxHealth)) {
-                    loadout.health = std::min(float(kMaxHealth), loadout.health + kHealthKit);
-                    notify("HEALTH");
-                }
-                break;
-            case Item::Shells:
-                take = stock(Ammo::Shells, &remaining_[i]) && remaining_[i] == 0;
-                break;
-            case Item::Nails:
-                take = stock(Ammo::Nails, &remaining_[i]) && remaining_[i] == 0;
-                break;
-            case Item::Rockets:
-                take = stock(Ammo::Rockets, &remaining_[i]) && remaining_[i] == 0;
-                break;
-            case Item::Cells:
-                take = stock(Ammo::Cells, &remaining_[i]) && remaining_[i] == 0;
-                break;
-            case Item::Ward:
-                protection = 30.f;
-                notify("INVULNERABILITY - 30 SECONDS");
-                break;
-            case Item::Armour:
-                if ((take = loadout.armour < kArmourSuit)) {
-                    loadout.armour = kArmourSuit;
-                    notify("ARMOUR");
-                }
-                break;
-            case Item::Shotgun:
-                take = arm(Weapon::Shotgun, pickupRooms[i] == sector::intake ? 2 : 1);
-                break;
-            case Item::SuperShotgun:
-                take = arm(Weapon::SuperShotgun);
-                break;
-            case Item::Nailgun:
-                take = arm(Weapon::Nailgun);
-                break;
-            case Item::SuperNailgun:
-                take = arm(Weapon::SuperNailgun);
-                break;
-            case Item::GrenadeLauncher:
-                take = arm(Weapon::GrenadeLauncher);
-                break;
-            case Item::RocketLauncher:
-                take = arm(Weapon::RocketLauncher);
-                break;
-            case Item::Thunderbolt:
-                take = arm(Weapon::Thunderbolt);
-                break;
-            case Item::Keycard:
-                loadout.keys |= 1u << level();
-                notify(kKeyFound);
-                break;
-            case Item::Count:
-                break;
-            }
-        if (take) {
-            taken_[i] = true;
-            ++score.items;
-            taken.push_back(pickup.item == Item::Shotgun                                  ? Take::Weapon
-                            : pickup.item == Item::Ward                                   ? Take::Ward
-                            : pickup.item == Item::Health                                 ? Take::Health
-                            : pickup.item == Item::Armour                                 ? Take::Armour
-                            : pickup.item == Item::Keycard                                ? Take::Key
-                            : (pickup.item >= Item::Shells && pickup.item <= Item::Cells) ? Take::Ammo
-                                                                                          : Take::Weapon);
-        }
-        // What is left turns slowly and bobs above the floor.
-        Placement placement{.shown = !taken_[i], .room = pickupRooms[i]};
-        if (placement.shown) {
-            const bool key = pickup.item == Item::Keycard;
-            const float bob =
-                key ? .23f + .13f * std::sin(spin_ * 3.f) : .12f + .06f * std::sin(spin_ * 1.7f + float(i));
-            placement.stand(pickup.at + Vec3{0, bob, 0}, spin_ + float(i));
-        }
-        scene.place(scene.slots.items + static_cast<unsigned>(i), placement);
+    for (const Placement &rocket : std::span(scene.placements).subspan(scene.slots.rockets, kRockets))
+        if (rocket.shown && rocket.frame == 0)
+            glow({{rocket.origin.x, rocket.origin.y, rocket.origin.z, .1f},
+                  {kExhaust.x, kExhaust.y, kExhaust.z, 0},
+                  {}});
+    if (boss_ && bossHealth_ > 0) {
+        const Vec3 at = scene.placements[scene.slots.enemies + *boss_].origin;
+        glow({{at.x, at.y + 1.3f, at.z, .35f},
+              bossHealth_ > .5f ? gpu::vec4{2, 4, 9, 0} : gpu::vec4{18, .4f, .1f, 0},
+              {.y = 1}});
     }
-    // A backpack is taken if any of its rounds can still be carried.
-    for (std::size_t i = 0; i < packs_.size(); ++i) {
-        Pack &pack = packs_[i];
-        if (const Vec3 d = feet - pack.at; pack.lies && std::hypot(d.x, d.z) < kGrab && std::abs(d.y) < 1.2f) {
-            const auto &rounds = kPackRounds[static_cast<std::size_t>(pack.kind)];
-            for (std::size_t kind = 0; kind < rounds.size(); ++kind)
-                if (int &carried = loadout.ammo[kind]; rounds[kind] > 0 && carried < supplies[kind].most &&
-                                                       loadout.usesAmmo(kind)) {
-                    carried = std::min(supplies[kind].most, carried + rounds[kind]);
-                    pack.lies = false;
-                }
-            if (!pack.lies) {
-                notify("BACKPACK");
-                taken.push_back(Take::Ammo);
-            }
+    for (const Placement &bolt : std::span(scene.placements).subspan(scene.slots.bolts, kBolts))
+        if (bolt.shown)
+            glow({{bolt.origin.x, bolt.origin.y, bolt.origin.z, .1f}, {5, 1.5f, .3f, 0}, {}});
+    scene.machineTime = elapsed;
+    const int room = sectorAt(feet);
+    for (const auto &rotor : scene.rotors)
+        if (rotor.room == room) {
+            const Vec3 at = rotor.lamp(rotor.pose(elapsed));
+            glow({{at.x, at.y, at.z, .19f}, {12, 3.8f, .8f, 0}, {.y = 1}});
         }
-        Placement placement{.shown = pack.lies, .room = sectorAt(pack.at)};
-        if (placement.shown)
-            placement.stand(pack.at + Vec3{0, .1f, 0}, spin_ + float(i));
-        scene.place(scene.slots.packs + static_cast<unsigned>(i), placement);
-    }
-}
-
-void Station::explode(Scene &scene, Vec3 centre, float radius, float damage, float share, int owner) {
-    combat.heard.push_back({Noise::Blast, centre});
-    if (match) {
-        for (int id = 0; id < match->size(); ++id) {
-            const float part = 1 - length(match->position(id) + kChest - centre) / radius;
-            if (part > 0)
-                match->damage(*this, scene, id, owner, damage * part * (owner == id ? share : 1.f), centre);
-        }
-    } else
-        garrison_.blast(scene, centre, radius, damage, combat);
-    for (const auto &[at, fluid] : combat.blastWounds)
-        effects_.bleed(at, normalize(at - centre), fluid);
-    combat.blastWounds.clear();
-    drop(combat.falls);
-    props_.blast(centre, radius, damage);
-    if (!match) {
-        constexpr float kPodBreakDamage = 32.f;
-        for (unsigned id = 0; id < scene.pods.size(); ++id) {
-            if (openPods_ & (1ull << id))
-                continue;
-            const Vec3 body = scene.pods[id].centre + Vec3{0, 1.85f, 0};
-            const float dist = length(body - centre);
-            if (dist < radius + .85f) {
-                podDamage_[id] += damage * std::max(.25f, 1.f - dist / (radius + .85f));
-                if (podDamage_[id] >= kPodBreakDamage)
-                    breachPod(scene, id, true);
-            }
-        }
-    }
-    if (const float part = 1 - length(feet_ + kChest - centre) / radius; part > 0 && !match) {
-        hurt(damage * share * part, centre);
-        recoil += .05f * part; // the blast jolts the view
-    }
-    effects_.burst(centre, radius);
-    flash(centre + Vec3{0, .3f, 0}, kBlastFlash, kBlastLife);
-    // The deck below is left scorched.
-    if (const Scene::Hit floor = scene.strike(centre, {0, -1, 0}, radius * .6f); floor.distance < radius * .6f) {
-        Placement mark{.shown = true};
-        mark.room = sectorAt(centre);
-        mark.aim(centre + Vec3{0, .012f - floor.distance, 0}, floor.normal);
-        mark.y = mark.y * (radius * 5);
-        mark.z = mark.z * (radius * 5);
-        scene.place(scene.slots.marks + scene.decal_slot(scene.slots.marks, kMarks, marks_, mark.origin), mark);
-    }
-}
-
-void Station::fly(Scene &scene, float dt) {
-    for (std::size_t i = 0; i < missiles_.size(); ++i) {
-        Missile &missile = missiles_[i];
-        if (missile.life > 0) {
-            if (missile.grenade)
-                missile.velocity.y -= kGravity * dt;
-            const Vec3 direction = normalize(missile.velocity);
-            const float reach = length(missile.velocity) * dt;
-            const Scene::Hit wall = scene.strike(missile.position, direction, reach);
-            const float prop = props_.nearest(missile.position, direction, wall.distance);
-            const float enemy = nearestFighter(scene, missile.position, direction, prop, missile.owner);
-            missile.life -= dt;
-            // A rocket bursts on whatever it meets, a grenade on an enemy or a prop, or when its time is up.
-            const bool burst =
-                missile.life <= 0 || enemy < prop || prop < wall.distance || (!missile.grenade && enemy < reach);
-            if (missile.grenade && !burst && wall.distance < reach) {
-                // A grenade bounces off the level and loses speed.
-                missile.position = missile.position + direction * std::max(0.f, wall.distance - .02f);
-                missile.velocity =
-                    (missile.velocity - wall.normal * (2 * dot(missile.velocity, wall.normal))) * kGrenadeBounce;
-                combat.heard.push_back({Noise::Bounce, missile.position});
-                if (length(missile.velocity) < .6f)
-                    missile.velocity = {};
-            } else
-                missile.position = missile.position + direction * std::min(enemy, reach);
-            if ((missile.trail -= dt) <= 0) {
-                effects_.smoke(missile.position - direction * .3f, missile.grenade ? .16f : .28f);
-                missile.trail = .035f;
-            }
-            if (burst) {
-                missile.life = 0;
-                const Gun &gun = gunOf(missile.grenade ? Weapon::GrenadeLauncher : Weapon::RocketLauncher);
-                explode(scene, missile.position - direction * .1f, missile.grenade ? kGrenadeRadius : kRocketRadius,
-                        gun.damage, kOwnShare, missile.owner);
-            }
-        }
-        Placement placement{.shown = missile.life > 0, .frame = missile.grenade ? 1u : 0u};
-        if (placement.shown)
-            placement.aim(missile.position, length(missile.velocity) > .1f ? missile.velocity : Vec3{1, 0, 0});
-        scene.place(scene.slots.rockets + static_cast<unsigned>(i), placement);
-    }
 }
 
 float Station::soundTransmission(const Scene &scene, Vec3 source, Vec3 listener) const {
@@ -360,10 +512,6 @@ float Station::soundTransmission(const Scene &scene, Vec3 source, Vec3 listener)
         }
     }
     return best;
-}
-
-float Station::pumpDepth() const {
-    return std::clamp(std::min((pumpCycle - pumpSeconds) / 2.f, pumpSeconds / 3.5f), 0.f, 1.f);
 }
 
 static bool facesControl(const Scene &scene, const CameraView &view, int room, Vec3 point) {
@@ -399,251 +547,6 @@ bool Station::usePump(const Scene &scene, const CameraView &view) {
     return true;
 }
 
-void Station::tick(Scene &scene, Vec3 feet, float dt) {
-    if (scene.freezeFx)
-        return;
-    if (pourProgress > 0 && pourProgress < 1) {
-        pourProgress = std::min(1.f, pourProgress + dt * .65f);
-        scene.setPour(pourProgress);
-    }
-    if (!match && pumpSeconds > 0) {
-        const auto &gate = scene.pump.closed;
-        const bool inGate = feet.x >= gate.lo.x - .45f && feet.x <= gate.hi.x + .45f && feet.z >= gate.lo.z - .45f &&
-                            feet.z <= gate.hi.z + .45f && feet.y < gate.hi.y && feet.y + 1.8f > gate.lo.y;
-        if (!(inGate && pumpSeconds <= 3.5f))
-            pumpSeconds = std::max(inGate && pumpSeconds > 3.5f ? 3.5f : 0.f, pumpSeconds - dt);
-        scene.setPumpDepth(pumpDepth());
-    }
-    const Vec3 walked = placed_ && dt > 0 ? (feet - feet_) * (1 / dt) : Vec3{};
-    speed_ = std::hypot(walked.x, walked.z);
-    placed_ = true;
-    feet_ = feet;
-    updateRig(scene, feet, walked, dt);
-    visited.set(sectorAt(feet));
-    if (!match && !waves && !fieldMission && !std::exchange(briefed_, true))
-        notify(kArrivals[static_cast<std::size_t>(level())].notice);
-    messageLife_ = std::max(0.f, messageLife_ - dt);
-    if (messageLife_ <= 0 && !complete && !dead)
-        message.clear();
-    sinceShot_ += dt;
-    if (dead && !match)
-        effects_.tick(scene, dt);
-    if (complete || dead)
-        fade = std::min(1.f, fade + dt / kFadeTime);
-    // An empty weapon is put away for the strongest of the weaker ones that has rounds, or failing that
-    // for the weakest of the stronger ones.
-    if (!loadout.ready(loadout.weapon)) {
-        constexpr int count = static_cast<int>(Weapon::Count);
-        const int held = static_cast<int>(loadout.weapon);
-        loadout.weapon = Weapon::Axe;
-        for (int step = 1; step < count; ++step) {
-            const int next = step < held ? held - step : step + 1;
-            if (next >= count)
-                break;
-            if (loadout.ready(static_cast<Weapon>(next))) {
-                loadout.weapon = static_cast<Weapon>(next);
-                break;
-            }
-        }
-        equip_ = 1.f;
-    }
-
-    // Ripples, enemies and items hold still after the mission.
-    if (!complete && (!dead || match)) {
-        elapsed += dt;
-        for (auto &platform : scene.lifts) {
-            const float cycle = std::fmod(elapsed, 12.f);
-            const float phase = std::clamp(cycle < 6.f ? cycle / 3.f : (9.f - cycle) / 3.f, 0.f, 1.f);
-            const float position = phase * phase * (3.f - 2.f * phase);
-            const float height = platform.slide != 0.f ? 0.f : 2.95f * position;
-            platform.stepX = platform.slide * position - platform.shift;
-            platform.shift = platform.slide * position;
-            platform.delta = height - platform.offset;
-            platform.offset = height;
-            auto &box = scene.collision[platform.collider];
-            box.lo.x = platform.startX + platform.shift - 1.4f;
-            box.hi.x = platform.startX + platform.shift + 1.4f;
-            box.lo.y = platform.base + height;
-            box.hi.y = box.lo.y + .2f;
-        }
-        protection = std::max(0.f, protection - dt);
-        // Nobody is left without a single round: shells turn up one by one.
-        spare_ =
-            std::ranges::any_of(guns,
-                                [&](const Gun &gun) {
-                                    return gun.perShot > 0 && loadout.ready(static_cast<Weapon>(&gun - guns.data()));
-                                })
-                ? 0
-                : spare_ + dt;
-        if (spare_ >= kSpareShell) {
-            if (loadout.owned[static_cast<std::size_t>(Weapon::Shotgun)])
-                ++loadout.rounds(Ammo::Shells);
-            spare_ = 0;
-        }
-        spin_ = std::fmod(spin_ + dt, 2000.f);
-        scene.rippleClock = std::fmod(scene.rippleClock + dt, 7200.f);
-        Combat round;
-        if (match)
-            match->tick(*this, scene, feet, dt);
-        else
-            garrison_.tick(scene, feet, dt, round);
-        drop(round.falls);
-        combat.heard.append_range(round.heard);
-        if (round.damage > 0)
-            hurt(round.damage, round.damageFrom);
-        for (const auto &[at, damage] : round.grenades)
-            explode(scene, at, kGrenadeRadius, damage);
-        fly(scene, dt);
-        while (!detonations_.empty()) {
-            const Vec3 at = detonations_.back();
-            detonations_.pop_back();
-            explode(scene, at, kGrenadeRadius, 45);
-        }
-
-        // ---- Whoever is on foot pushes the loose props aside ----
-        auto &walkers = walkers_;
-        auto &enemies = standing_;
-        walkers.clear();
-        enemies.clear();
-        walkers.push_back({feet, walked, kPlayerRadius, kPlayerHeight});
-        if (match) {
-            for (int id = 1; id < match->size(); ++id)
-                if (match->alive(id)) enemies.push_back({match->position(id), .32f, 1.72f});
-        } else
-            garrison_.appendStanding(level(), enemies);
-        for (std::size_t i = 0; i < enemies.size(); ++i) {
-            const Vec3 was = i < trodden_.size() ? trodden_[i] : enemies[i].feet;
-            Vec3 speed = dt > 0 ? (enemies[i].feet - was) * (1 / dt) : Vec3{};
-            if (length(speed) > 9) // the list has shifted because somebody fell
-                speed = {};
-            walkers.push_back({enemies[i].feet, speed, enemies[i].radius + .08f, enemies[i].height});
-        }
-        trodden_.resize(enemies.size());
-        std::ranges::transform(enemies, trodden_.begin(), &Garrison::Body::feet);
-        for (const Vec3 at : props_.tick(scene, walkers, dt))
-            explode(scene, at, kBarrelRadius, kBarrelDamage);
-        for (const auto &[point, ice] : props_.shards)
-            effects_.shatter(point, ice);
-        props_.shards.clear();
-        effects_.tick(scene, dt);
-        effects_.track(scene, feet, walked, dt);
-        if (!match) collect(scene, feet);
-        // The molten metal burns whoever stands in it.
-        scald_ = std::max(0.f, scald_ - dt);
-        const Box &bed = scene.casting.channel;
-        if (scald_ <= 0 && scene.casting.depth > .38f && feet.x > bed.lo.x && feet.x < bed.hi.x && feet.z > bed.lo.z &&
-            feet.z < bed.hi.z && feet.y < bed.hi.y) {
-            hurt(kLavaBurn);
-            combat.scalded = true;
-            scald_ = kLavaEvery;
-        }
-        if (scald_ <= 0) {
-            const int room = sectorAt(feet);
-            for (const auto &rotor : scene.rotors)
-                if (rotor.room == room && rotor.touches(feet, elapsed)) {
-                    hurt(12.f, rotor.pose(elapsed).origin);
-                    scald_ = .60f;
-                    break;
-                }
-        }
-        if (const Vec3 d = feet - objectives[static_cast<std::size_t>(level())].portal;
-            !match && !waves && !fieldMission && std::hypot(d.x, d.z) < kPortalRadius && std::abs(d.y) < 1.5f) {
-            if (portalReady() && !dead) {
-                complete = true;
-                const Garrison::Tally tally = garrison_.tally(level());
-                message = std::format("ENEMIES {} OF {}    TIME {}:{:02}", tally.fallen, tally.all,
-                                      static_cast<int>(elapsed) / 60, static_cast<int>(elapsed) % 60);
-            } else if (!dead && messageLife_ <= 0) {
-                notify(level()==1 && scene.casting.room>=0 && pourProgress == 0.f && portalOpen(level(),loadout.keys,garrison_)
-                           ? "START THE POUR AT THE AMBER CONTROL" :
-                       (loadout.keys & (1u << level())) ? "PORTAL SEALED - DEFEAT THE GUARDS"
-                                                        : "PORTAL SEALED - FIND THE KEY");
-            }
-        }
-    }
-
-    // ---- The arc of the thunderbolt lasts as long as its last discharge ----
-    {
-        const bool arcing = loadout.weapon == Weapon::Thunderbolt && sinceShot_ < .13f && !complete && !dead;
-        Placement arc{.shown = arcing};
-        if (arcing) {
-            arc.aim(beamFrom_, beamEnd_ - beamFrom_);
-            arc.x = arc.x * length(beamEnd_ - beamFrom_);
-            // It writhes: the cross-section changes from tick to tick.
-            const float wobble = 1 + .8f * std::sin(elapsed * 97);
-            arc.y = arc.y * wobble;
-            arc.z = arc.z * (2 - wobble);
-        }
-        scene.place(scene.slots.beam, arc);
-    }
-
-    // ---- Lights of the fight: flashes fade, rockets and enemy fire glow ----
-    scene.flashes.clear();
-    for (Flash &flash : flashes_) {
-        if (flash.life <= 0)
-            continue;
-        const Vec3 rgb = flash.rgb * (flash.life / flash.span);
-        flash.life -= dt;
-        scene.flashes.push_back({{flash.at.x, flash.at.y, flash.at.z, .12f}, {rgb.x, rgb.y, rgb.z, 0}, {}});
-    }
-    for (const Missile &missile : missiles_)
-        if (missile.life > 0 && !missile.grenade && scene.flashes.size() < gpu::kFlashes)
-            scene.flashes.push_back({{missile.position.x, missile.position.y, missile.position.z, .1f},
-                                     {kExhaust.x, kExhaust.y, kExhaust.z, 0}, {}});
-    garrison_.glow(scene.flashes);
-    scene.machineTime = elapsed;
-    const int room = sectorAt(feet);
-    for (const auto &rotor : scene.rotors) {
-        if (scene.flashes.size() >= gpu::kFlashes)
-            break;
-        if (rotor.room == room) {
-            const Vec3 at = rotor.lamp(rotor.pose(elapsed));
-            scene.flashes.push_back({{at.x, at.y, at.z, .19f}, {12, 3.8f, .8f, 0}, {}});
-        }
-    }
-
-    // ---- Doors: open for the player and for an enemy on the hunt, unless locked ----
-    const DoorSet locks = lockedDoors();
-    const int doorLevel = level();
-    for (std::size_t i = 0; i < doors.size(); ++i) {
-        if (sectors[doors[i].a].level != doorLevel && !opening_[i] && phase_[i] == 0)
-            continue;
-        const float within = opening_[i] ? kStayOpenWithin : kOpenWithin;
-        const bool player = std::abs(feet.y - doors[i].base) < kStorey && doors[i].distance(feet) < within;
-        const bool locked = locks.test(i);
-        if (player && locked && !opening_[i] && messageLife_ <= 0) {
-            notify(kKeyMissing[static_cast<std::size_t>(level())]);
-            refused = static_cast<int>(i);
-        }
-        opening_[i] = waves   ? false
-                      : match ? scene.arenaRooms[doors[i].a] && scene.arenaRooms[doors[i].b]
-                              : (!locked && (player || garrison_.hunting(doors[i], within)));
-        const float t = phase_[i] = std::clamp(phase_[i] + (opening_[i] ? kOpenRate : -kCloseRate) * dt, 0.f, 1.f);
-        lift[i] = doorTravel * t * t * (3.f - 2.f * t);
-        Box &panel = scene.collision[scene.doorColliders[i]];
-        panel.lo.y = doors[i].base + lift[i];
-        panel.hi.y = panel.lo.y + doorHeight;
-    }
-}
-
-unsigned Station::startWave(Scene &scene, Vec3 player, int stage, unsigned number, bool rush) {
-    waves = true;
-    missiles_ = {};
-    protection = 2.f;
-    message.clear();
-    return garrison_.wave(scene, player, stage, number, rush);
-}
-
-bool portalOpen(int stage, unsigned keys, const Garrison &garrison) {
-    return (keys & (1u << stage)) && !garrison.guardsLeft(stage);
-}
-
-bool Station::portalReady() const {
-    return !waves && !fieldMission && !match &&
-           (level() != levels::Foundry || pourProgress >= 1.f) &&
-           portalOpen(level(), loadout.keys, garrison_);
-}
-
 void Station::advance() {
     complete = false;
     fade = 0;
@@ -652,6 +555,8 @@ void Station::advance() {
     feet_ = next.feet;
     notify(next.notice);
 }
+
+// ---- The weapon in the player's hands ----
 
 bool Station::select(Weapon weapon) {
     if (complete || dead || weapon >= Weapon::Count || weapon == loadout.weapon || !loadout.ready(weapon))
@@ -720,221 +625,6 @@ void Station::sway(float dx, float dy, float dt, bool grounded, float verticalSp
 bool Station::viewmodelMoving() const {
     return swayX_ != 0 || swayY_ != 0 || bobWeight_ != 0 || kickBack_ != 0 || landDip_ != 0 || airLift_ != 0 ||
            equip_ > 0;
-}
-
-float Station::nearestFighter(const Scene &scene, Vec3 eye, Vec3 direction, float reach, int shooter) const {
-    int victim;
-    return match ? match->trace(eye, direction, reach, shooter, victim) : garrison_.nearest(scene, eye, direction, reach);
-}
-
-float Station::shot(Scene &scene, Vec3 eye, Vec3 direction, float damage, float reach, int shooter, bool canBounce) {
-    // Follow the apparent sight line through the air/water boundary, just as the camera ray does.
-    if (direction.y < -.01f) {
-        const auto crosses = [&](const PoolSurface &water) {
-            const float distance = (water.center.y - eye.y) / direction.y;
-            const Vec3 point = eye + direction * distance;
-            if (distance < .02f || distance >= reach || std::abs(point.x - water.center.x) >= water.w ||
-                std::abs(point.z - water.center.z) >= water.d)
-                return 0.f;
-            return distance;
-        };
-        float entry = crosses({sector::intake, {0, gpu::kWaterY, 0}, gpu::kPoolHalfX, gpu::kPoolHalfZ});
-        for (auto &water : scene.pools)
-            if (float t = crosses(water); t > 0 && (entry == 0.f || t < entry))
-                entry = t;
-        if (entry > 0 && scene.castRay(eye, direction, entry) >= entry &&
-            props_.nearest(eye, direction, entry) >= entry &&
-            nearestFighter(scene, eye, direction, entry, shooter) >= entry) {
-            const Vec3 tangent{direction.x / 1.333f, 0, direction.z / 1.333f};
-            const Vec3 submerged = tangent + Vec3{0, -std::sqrt(std::max(0.f, 1.f - dot(tangent, tangent))), 0};
-            return entry + shot(scene, eye + direction * entry + submerged * .012f, submerged, damage, reach - entry, shooter);
-        }
-    }
-    const Scene::Hit wall = scene.strike(eye, direction, reach);
-    std::size_t prop = Props::kNone;
-    Vec3 normal = wall.normal;
-    const float limit = props_.nearest(eye, direction, wall.distance, &prop, &normal);
-    int victim = -1;
-    const float enemy = match ? match->trace(eye, direction, limit, shooter, victim) : garrison_.nearest(scene, eye, direction, limit);
-    const auto &rig = scene.rigs[level()];
-    const unsigned bit = 1u << level();
-    if (rig.room == sectorAt(eye) && !(brokenLights_ & bit)) {
-        const Vec3 delta = rig.lamp - eye;
-        const float t = dot(direction, delta);
-        const Vec3 miss = delta - direction * t;
-        if (t > 0 && t < enemy && std::abs(miss.x) < .8f && std::abs(miss.y) < .2f && std::abs(miss.z) < .31f) {
-            brokenLights_ |= bit;
-            scene.brokenLights = brokenLights_;
-            ++scene.revision;
-            effects_.sparks(rig.lamp, {0, -1, 0}, 14);
-            flash(rig.lamp, kImpactFlash, .12f);
-            combat.heard.push_back({Noise::Ricochet, rig.lamp});
-            return t;
-        }
-    }
-    if (!match) {
-        constexpr float kPodHitRadius = .86f, kPodBreakDamage = 32.f;
-        const float dirXZ2 = direction.x * direction.x + direction.z * direction.z;
-        if (dirXZ2 > 1.e-5f) {
-            unsigned bestPod = Scene::kMaxPods;
-            float bestT = reach;
-            Vec3 bestHit{}, bestNormal{};
-            const Vec3 wallPt = eye + direction * wall.distance;
-            for (unsigned id = 0; id < scene.pods.size(); ++id) {
-                if (openPods_ & (1ull << id))
-                    continue;
-                const auto &pod = scene.pods[id];
-                const float ox = eye.x - pod.centre.x, oz = eye.z - pod.centre.z;
-                const float b = ox * direction.x + oz * direction.z;
-                const float c = ox * ox + oz * oz - kPodHitRadius * kPodHitRadius;
-                const float disc = b * b - dirXZ2 * c;
-                if (disc < 0.f)
-                    continue;
-                const float root = std::sqrt(disc);
-                float t = (-b - root) / dirXZ2;
-                if (t < .05f)
-                    t = (-b + root) / dirXZ2;
-                if (t < .05f || t >= bestT)
-                    continue;
-                const Vec3 hit = eye + direction * t;
-                if (hit.y < pod.centre.y + .45f || hit.y > pod.centre.y + 3.45f)
-                    continue;
-                if (pod.behindWall) {
-                    if (limit < wall.distance - .02f || enemy < limit)
-                        continue;
-                    if (std::abs(wallPt.x - (-10.825f)) > .18f || std::abs(wallPt.z - pod.centre.z) > 2.4f ||
-                        wallPt.y < pod.centre.y + .26f || wallPt.y > pod.centre.y + 3.88f)
-                        continue;
-                } else if (t >= limit || t >= enemy) {
-                    continue;
-                }
-                bestPod = id;
-                bestT = t;
-                bestHit = pod.behindWall ? (eye + direction * std::max(.05f, wall.distance - .06f)) : hit;
-                const Vec3 radial{hit.x - pod.centre.x, 0.f, hit.z - pod.centre.z};
-                bestNormal = length(radial) > 1.e-4f ? normalize(radial) : -direction;
-            }
-            if (bestPod < scene.pods.size()) {
-                const auto &pod = scene.pods[bestPod];
-                podDamage_[bestPod] += damage;
-                if (podDamage_[bestPod] >= kPodBreakDamage) {
-                    breachPod(scene, bestPod, true);
-                } else {
-                    effects_.crackCapsule(scene, bestHit, bestNormal, pod.mature);
-                    flash(bestHit + bestNormal * .12f,
-                          pod.mature ? Vec3{.7f, 6.5f, 5.4f} : Vec3{5.2f, 1.6f, 7.6f}, .22f);
-                    combat.heard.push_back({Noise::Ricochet, bestHit});
-                }
-                return pod.behindWall ? std::min(bestT, wall.distance) : bestT;
-            }
-        }
-    }
-    if (!match && reach > 2.f)
-        garrison_.reactToShot(scene, eye, direction, enemy, combat);
-    if (enemy < limit) {
-        WoundFluid fluid = WoundFluid::Blood;
-        if (match)
-            match->damage(*this, scene, victim, shooter, damage);
-        else if (const auto hit = garrison_.shoot(scene, eye, direction, limit, damage, combat))
-            fluid = *hit;
-        else
-            return limit;
-        effects_.bleed(eye + direction * enemy, direction, fluid);
-        drop(combat.falls);
-        const Vec3 tint = fluid == WoundFluid::Acid ? kAcidFlash : kWoundFlash;
-        flash(eye + direction * (enemy - .2f), tint, kFlashLife * 2);
-        return enemy;
-    }
-    if (limit >= reach)
-        return reach;
-    const Vec3 at = eye + direction * limit + normal * .012f;
-    flash(at + normal * .1f, kImpactFlash, kFlashLife);
-    effects_.sparks(at, normal, 3);
-    if (prop != Props::kNone) {
-        props_.hit(prop, eye + direction * limit, direction, damage);
-        return limit;
-    }
-    // A miss leaves a scorch mark on whatever stopped it.
-    Placement mark{.shown = true};
-    mark.room = sectorAt(at);
-    mark.aim(at, wall.normal);
-    scene.place(scene.slots.marks + scene.decal_slot(scene.slots.marks, kMarks, marks_, mark.origin), mark);
-    const float incidence = -dot(direction, normal);
-    const float remaining = reach - limit;
-    if (canBounce && normal.y == 0 && incidence > 0 && incidence < .5f && limit > .02f && remaining > .05f &&
-        std::ranges::binary_search(scene.walls, wall.box)) {
-        const Vec3 reflected = direction + normal * (2 * incidence);
-        effects_.ricochet(at, reflected);
-        combat.heard.push_back({Noise::Ricochet, at});
-        // Only one rebound. Reuse normal hit handling and keep the original shooter and range budget.
-        shot(scene, at, reflected, damage * .5f, remaining, shooter);
-    }
-    effects_.smoke(at + normal * .08f, .18f);
-    return limit;
-}
-
-bool Station::fire(Scene &scene, const CameraView &view) {
-    const Gun &gun = gunOf(loadout.weapon);
-    int &rounds = loadout.rounds(gun.ammo);
-    if (complete || dead || sinceShot_ < gun.reload * reloadFactor || rounds < gun.perShot)
-        return false;
-    rounds -= gun.perShot;
-    sinceShot_ = 0;
-    ++shots_;
-    ++score.shots;
-    if (blackout && loadout.weapon != Weapon::Axe)
-        garrison_.noiseTime = .45f;
-    recoil += gun.kick;
-    kickBack_ = std::min(.085f, kickBack_ + .018f + gun.kick * .85f);
-    discharge(scene, view, loadout.weapon, 0);
-    return true;
-}
-
-void Station::discharge(Scene &scene, const CameraView &view, Weapon weapon, int shooter) {
-    if (match && weapon != Weapon::Axe)
-        match->hear(scene, shooter, view.eye - Vec3{0, 1.5f, 0}, weapon == Weapon::Nailgun ? 32.f : 47.f);
-    const Gun &gun = gunOf(weapon);
-    const Vec3 direction = normalize(view.forward), right = normalize(view.right);
-    const Vec3 muzzle = view.eye + direction * .8f + right * kGunRight;
-    if (gun.fire != Fire::Melee)
-        flash(muzzle, gun.fire == Fire::Beam ? kArcFlash : kMuzzleFlash, kFlashLife);
-    switch (gun.fire) {
-    case Fire::Melee:
-        shot(scene, view.eye, direction, gun.damage, 1.8f, shooter);
-        break;
-    case Fire::Ray:
-        shot(scene, view.eye, direction, gun.damage, kReach, shooter, true);
-        break;
-    case Fire::TwinRay:
-        for (const float side : {-.5f, .5f})
-            shot(scene, view.eye, normalize(direction + right * (side * kSpread)), gun.damage, kReach, shooter, true);
-        break;
-    case Fire::Beam: {
-        const auto end = view.eye + direction * shot(scene, view.eye, direction, gun.damage, kBeamReach, shooter);
-        if (!shooter) {
-            beamFrom_ = muzzle - normalize(view.up) * .1f;
-            beamEnd_ = end;
-        }
-        flash(end - direction * .2f, kArcFlash, kFlashLife * 2);
-        break;
-    }
-    case Fire::Grenade:
-    case Fire::Rocket:
-        if (const auto free = std::ranges::find_if(missiles_, [](const Missile &m) { return m.life <= 0; });
-            free != missiles_.end()) {
-            const Vec3 from = muzzle - normalize(view.up) * .12f;
-            if (gun.fire == Fire::Grenade) {
-                // Lobbed a little above the line of sight.
-                *free = {from, normalize(direction + Vec3{0, .18f, 0}) * kGrenadeSpeed, kGrenadeFuse, 0, true, shooter};
-            } else {
-                // From the muzzle towards what the sight is on.
-                const float wall = scene.castRay(view.eye, direction, kReach);
-                const Vec3 target = view.eye + direction * nearestFighter(scene, view.eye, direction, wall, shooter);
-                *free = {from, normalize(target - from) * kRocketSpeed, kRocketLife, 0, false, shooter};
-            }
-        }
-        break;
-    }
 }
 
 void Station::hold(Scene &scene, const CameraView &view, bool showWeapon) {

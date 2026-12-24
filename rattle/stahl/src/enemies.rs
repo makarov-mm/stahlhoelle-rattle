@@ -21,6 +21,10 @@ pub mod noise {
     pub const PAIN: u32 = 1;
     pub const DEATH: u32 = 2;
     pub const ALERT: u32 = 3;
+    pub const BLAST: u32 = 4;
+    pub const BOUNCE: u32 = 5;
+    pub const RICOCHET: u32 = 6;
+    pub const BREACH: u32 = 7;
 }
 
 /// The bolts and grenades that can fly at a time.
@@ -31,13 +35,11 @@ pub struct Way {
     points: Vec<Vec3>,
     /// The number of points that it has passed.
     passed: usize,
-    /// Whether the game doesn't know these points yet.
-    pub fresh: bool,
 }
 
 impl Way {
     pub fn new(points: Vec<Vec3>) -> Way {
-        Way { points, passed: 0, fresh: true }
+        Way { points, passed: 0 }
     }
 
     pub fn len(&self) -> usize {
@@ -85,6 +87,11 @@ pub struct Enemy {
     pub health: f32,
     /// The seconds for which a wound still shows.
     pub struck: f32,
+    /// Damage since the last stagger, and seconds of resistance to another.
+    pub shaken: f32,
+    pub braced: f32,
+    /// Metres since the last footstep.
+    pub tread: f32,
     /// The strikes of the present attack.
     pub strikes: u32,
     /// Which mutant has taken this number, counted from 1. 0 is the patrol itself.
@@ -112,6 +119,9 @@ impl Enemy {
             replan: 0.0,
             health: 0.0,
             struck: 0.0,
+            shaken: 0.0,
+            braced: 0.0,
+            tread: 0.0,
             strikes: 0,
             mutant: 0,
             leap: 0.0,
@@ -173,10 +183,12 @@ pub struct Rules {
     pub sight: f32,
     /// For how many more seconds a shot in the dark can be heard from afar.
     pub noise: f32,
+    /// Seconds of resistance after a stagger. On Easy every wound stops an enemy.
+    pub brace_time: f32,
 }
 
 /// Where something is drawn, with the directions of its axes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Placement {
     pub shown: bool,
     pub picture: u32,
@@ -200,6 +212,20 @@ impl Placement {
             z: vec3(0.0, 0.0, 1.0),
         }
     }
+
+    /// A direction in the space of the model, turned and stretched as this is.
+    pub fn turned(&self, v: Vec3) -> Vec3 {
+        self.x.scale(v.x).add(self.y.scale(v.y)).add(self.z.scale(v.z))
+    }
+
+    /// The opposite of `turned`.
+    pub fn local(&self, v: Vec3) -> Vec3 {
+        vec3(
+            v.dot(self.x) / self.x.dot(self.x),
+            v.dot(self.y) / self.y.dot(self.y),
+            v.dot(self.z) / self.z.dot(self.z),
+        )
+    }
 }
 
 /// How an enemy is drawn, and the box in which shots hit it.
@@ -215,7 +241,7 @@ pub struct Heard {
     /// A `noise`.
     pub noise: u32,
     pub at: Vec3,
-    pub kind: u32,
+    /// The voice of an enemy, if it is one's.
     pub voice: u32,
 }
 
@@ -225,6 +251,8 @@ pub struct Events {
     pub damage: f32,
     pub from: Option<Vec3>,
     pub heard: Vec<Heard>,
+    /// Where feet landed and whether they were heavy.
+    pub steps: Vec<(Vec3, bool)>,
     /// Where grenades have landed, and how much damage they do.
     pub bursts: Vec<(Vec3, f32)>,
     /// The kinds of those who have fallen, and where.
@@ -239,6 +267,7 @@ impl Events {
             damage: 0.0,
             from: None,
             heard: Vec::new(),
+            steps: Vec::new(),
             bursts: Vec::new(),
             falls: Vec::new(),
             wounds: Vec::new(),

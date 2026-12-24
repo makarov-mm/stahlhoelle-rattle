@@ -10,16 +10,21 @@
 
 class Effects {
 public:
-    // A fireball of about `radius` metres with sparks, wreckage and the smoke that is left of it.
-    void shatter(Vec3 centre, bool ice);
     void crackCapsule(Scene &scene, Vec3 hit, Vec3 normal, bool mature);
     void breachCapsule(Scene &scene, Vec3 frontFace, Vec3 outward, bool mature);
+    // A fireball of about `radius` metres with sparks, wreckage and the smoke that is left of it.
     void burst(Vec3 centre, float radius);
     // A wisp of smoke, as behind a rocket.
     void smoke(Vec3 at, float size);
     // A few sparks off a surface with normal `normal`.
     void sparks(Vec3 at, Vec3 normal, unsigned count);
     void ricochet(Vec3 at, Vec3 direction);
+    // The streak of a round on its way from the muzzle to where it strikes.
+    void tracer(Vec3 muzzle, Vec3 target);
+    // Bits of a wall with normal `normal` that a shot knocks out of it.
+    void splinter(Vec3 at, Vec3 normal, unsigned count);
+    // An empty shell that the weapon throws out.
+    void eject(Vec3 at, Vec3 velocity);
     void ember(Vec3 at);
     void tick(Scene &scene, float dt);
     void bleed(Vec3 wound, Vec3 direction, WoundFluid fluid = WoundFluid::Blood);

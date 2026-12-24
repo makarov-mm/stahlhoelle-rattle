@@ -2,9 +2,10 @@
 #include "assets/AssetCache.h"
 #include "assets/CharacterModel.h"
 #include "core/Parallel.h"
+#include "game/Breeds.h"
 #include "game/Deathmatch.h"
 #include "game/Items.h"
-#include "game/ai/Garrison.h"
+#include "game/Wound.h"
 #include "world/Builder.h"
 
 #include <algorithm>
@@ -302,9 +303,10 @@ void buildExhibit(Builder &b, Exhibit kind) {
 
 } // namespace
 
-void addActors(Scene &scene, const std::filesystem::path &assets, bool smoothCharacters, AssetCache &cache,
-               const std::function<void(float)> &progress) {
+std::vector<Box> addActors(Scene &scene, const std::filesystem::path &assets, bool smoothCharacters, AssetCache &cache,
+                           const std::function<void(float)> &progress) {
     Cast cast{scene, assets, smoothCharacters, cache};
+    std::vector<Box> fish;
     // Animated character and weapon models dominate loading time.
     constexpr float animated = float(breeds.size() + guns.size());
     float loaded = 0;
@@ -418,7 +420,7 @@ void addActors(Scene &scene, const std::filesystem::path &assets, bool smoothCha
                 b.lo = {std::min(b.lo.x, v.x), std::min(b.lo.y, v.y), std::min(b.lo.z, v.z)};
                 b.hi = {std::max(b.hi.x, v.x), std::max(b.hi.y, v.y), std::max(b.hi.z, v.z)};
             }
-            scene.fishFrames.push_back(b);
+            fish.push_back(b);
         }
         for (std::size_t i = 0; i < spawns.size(); ++i) {
             const auto &spawn = spawns[i];
@@ -614,7 +616,8 @@ void addActors(Scene &scene, const std::filesystem::path &assets, bool smoothCha
     }),
                                     kDebris);
 
-    for (unsigned frame = 1; frame <= 5; ++frame) {
+    // Pictures 3 to 5 come out of a broken capsule.
+    for (unsigned frame = 3; frame <= 5; ++frame) {
         auto shard = cast.make([&](Builder &b) {
             if (frame == 3) {
                 // Curved tempered containment-glass shard
@@ -623,20 +626,29 @@ void addActors(Scene &scene, const std::filesystem::path &assets, bool smoothCha
                 b.triangle(Glass, c, tip, d);
                 b.triangle(Glass, d, tip, a);
                 b.triangle(Glass, a, c, d);
-            } else if (frame >= 4) {
+            } else {
                 // Glowing pressurized bio-gel globule (Jade for A-07, Violet for A-08)
                 b.ball(frame == 4 ? Jade : Violet, {0, .05f, 0}, .058f);
-            } else {
-                const auto f = frame == 1 ? Ice : Gold;
-                const Vec3 a{-.08f, 0, -.05f}, c{.09f, 0, -.03f}, d{0, .02f, .06f}, tip{.04f, .22f, 0};
-                b.triangle(f, a, tip, c);
-                b.triangle(f, c, tip, d);
-                b.triangle(f, d, tip, a);
-                b.triangle(f, a, c, d);
             }
         });
         for (unsigned n = 0; n < kDebris; ++n)
             cast.show(shard, scene.slots.debris + n, frame);
+    }
+    // Picture 6 is an empty shell, picture 7 a splinter of a wall.
+    const auto shell = cast.make([](Builder &b) {
+        b.tube(Gold, {-.034f, 0, 0}, {-.014f, 0, 0}, .0125f, 8);
+        b.tube(Crimson, {-.014f, 0, 0}, {.034f, 0, 0}, .0115f, 8);
+    });
+    const auto splinter = cast.make([](Builder &b) {
+        const Vec3 a{-.02f, 0, -.012f}, c{.022f, 0, -.008f}, d{0, .004f, .017f}, tip{.006f, .024f, 0};
+        b.triangle(Cobble, a, tip, c);
+        b.triangle(Cobble, c, tip, d);
+        b.triangle(Cobble, d, tip, a);
+        b.triangle(Cobble, a, c, d);
+    });
+    for (unsigned n = 0; n < kDebris; ++n) {
+        cast.show(shell, scene.slots.debris + n, 6);
+        cast.show(splinter, scene.slots.debris + n, 7);
     }
     // ---- The arc of the thunderbolt: one metre along +X, stretched to its length ----
     scene.slots.beam = cast.slot();
@@ -645,4 +657,5 @@ void addActors(Scene &scene, const std::filesystem::path &assets, bool smoothCha
         b.tube(Ivory, {}, {1, 0, 0}, .008f, 5);
     }),
               scene.slots.beam);
+    return fish;
 }

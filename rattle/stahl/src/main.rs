@@ -1,31 +1,35 @@
-//! Works for the game in a process of its own. It generates campaigns, builds their levels, finds ways
-//! across them and decides what the enemies or bots there do. Each request gets one reply.
+//! Works for the game in a process of its own. It generates campaigns, builds their levels and plays the
+//! games there by their rules. Each request gets one reply.
 
 mod architecture;
 mod arms;
 mod authored;
 mod battle;
+mod blasts;
 mod bot;
-mod bout;
+mod breach;
 mod breeds;
 mod canvas;
 mod capsule;
 mod cells;
 mod chamber;
 mod conduct;
+mod contact;
 mod contest;
 mod crawler;
-mod dispatch;
 mod doors;
 mod enemies;
 mod entrances;
+mod exchange;
 mod exhibits;
 mod facade;
 mod fit;
 mod furniture;
 mod geometry;
 mod graph;
+mod gunfire;
 mod halls;
+mod haul;
 mod intake;
 mod interior;
 mod kit;
@@ -33,10 +37,13 @@ mod laboratory;
 mod landmarks;
 mod level;
 mod levels;
+mod loose;
+mod machines;
 mod model;
 mod navigation;
 mod pictures;
 mod place;
+mod play;
 mod pod;
 mod populate;
 mod random;
@@ -45,26 +52,32 @@ mod reinforce;
 mod rift;
 mod rivals;
 mod room;
+mod saved;
 mod scene;
+mod session;
 mod shell;
 mod stairwell;
 mod storeys;
+mod strife;
 mod supplies;
 mod survey;
 mod tactics;
+mod walker;
 mod wave;
 mod wire;
 mod works;
 mod wounds;
 
+use exchange::Request;
+use geometry::Obstacle;
 use model::{Step, World};
-use navigation::Navigator;
 use place::{Parts, Place};
 use populate::Garrison;
 use random::Random;
 use scene::Order;
+use session::Session;
 use std::io::{self, Read, Write};
-use wire::Message;
+use wire::{Message, Query, Reader, Stroll};
 
 const LARGEST_REQUEST: usize = 1 << 28;
 /// The centimetres of free space that a bot needs, and that even the slimmest enemy does.
@@ -94,69 +107,120 @@ fn generate(seed: u32) -> Step<World> {
     Ok(world)
 }
 
-/// Builds a level and keeps what is needed to fight there.
+/// Builds a level and keeps what is needed to play there.
 fn build(order: Order) -> Step<(Vec<u8>, Place)> {
     let world = generate(order.seed)?;
-    let built = scene::build(&world, &order)?;
+    let scene = scene::build(&world, &order)?;
+    let reply = wire::write_scene(&scene);
     let space = if order.arena.is_some() { BOT } else { HUNTER };
-    let reply = wire::write_scene(&built);
-    let place = Place::new(Parts {
-        id: order.place,
-        seed: order.seed,
-        sectors: world.sectors,
-        open: built.open,
-        doors: world.doors,
-        panels: built.canvas.panels,
-        obstacles: built.canvas.obstacles,
-        decks: built.canvas.decks,
-        solids: built.solids,
-        navigator: Navigator::new(built.grid, space),
-        spawns: built.spawns,
-        pickups: built.pickups,
-        pools: built.canvas.pools,
-        pump: built.canvas.pump,
-        breeds: order.breeds,
-    });
+    let place = Place::new(Parts { id: order.place, seed: order.seed, world, scene, breeds: order.breeds, space });
     Ok((reply, place))
 }
 
-fn find(places: &[Place], id: u32) -> Step<usize> {
-    for i in 0..places.len() {
-        if places[i].id == id {
-            return Ok(i);
-        }
-    }
-    Err("A level that the worker doesn't have")
+/// Everything that the worker keeps for the game.
+struct Keep {
+    places: Vec<Place>,
+    sessions: Vec<Session>,
 }
 
-fn serve(body: &[u8], places: &mut Vec<Place>) -> Step<Vec<u8>> {
-    match wire::read_message(body)? {
-        Message::Campaign(seed) => Ok(wire::write_world(&generate(seed)?)),
-        Message::Forget(id) => {
-            let at = find(places, id)?;
-            places.remove(at);
-            Ok(wire::write_done())
+impl Keep {
+    fn place(&self, id: u32) -> Step<usize> {
+        for i in 0..self.places.len() {
+            if self.places[i].id == id {
+                return Ok(i);
+            }
         }
-        Message::Build(order) => {
-            let (reply, place) = build(order)?;
-            places.push(place);
-            Ok(reply)
+        Err("A level that the worker doesn't have")
+    }
+
+    fn session(&self, id: u32) -> Step<usize> {
+        for i in 0..self.sessions.len() {
+            if self.sessions[i].id == id {
+                return Ok(i);
+            }
         }
-        Message::Route(query) => {
-            let at = find(places, query.place)?;
-            Ok(wire::write_way(&places[at].navigator.route(query.from, query.to, query.radius)))
+        Err("A game that the worker doesn't have")
+    }
+
+    fn forget(&mut self, id: u32) -> Step<Vec<u8>> {
+        if let Ok(at) = self.place(id) {
+            self.places.remove(at);
+        } else {
+            let at = self.session(id)?;
+            self.sessions.remove(at);
         }
-        Message::Dispatch(it) => {
-            let at = find(places, it.place)?;
-            dispatch::carry_out(&mut places[at], it)
+        Ok(wire::write_done())
+    }
+
+    fn play(&mut self, it: Request) -> Step<Vec<u8>> {
+        let place = self.place(it.place)?;
+        if it.fresh {
+            self.sessions.push(Session::new(it.session, &self.places[place]));
         }
-        Message::Bout(it) => {
-            let at = find(places, it.place)?;
-            bout::carry_out(&mut places[at], it)
+        let session = self.session(it.session)?;
+        if !self.sessions[session].fits(&self.places[place]) {
+            return Err("A game that takes place on another level");
         }
-        Message::Survey(id) => {
-            let at = find(places, id)?;
-            Ok(wire::write_grid(&places[at].navigator.grid))
+        exchange::carry_out(&mut self.places[place], &mut self.sessions[session], it)
+    }
+
+    fn save(&self, session: u32, place: u32) -> Step<Vec<u8>> {
+        let (session, place) = (self.session(session)?, self.place(place)?);
+        saved::write(&self.sessions[session], &self.places[place])
+    }
+
+    fn load(&mut self, session: u32, place: u32, mut from: Reader<'_>) -> Step<Vec<u8>> {
+        let place = self.place(place)?;
+        self.sessions.push(saved::read(&mut from, session, &self.places[place])?);
+        Ok(wire::write_done())
+    }
+
+    fn walk(&self, it: Stroll) -> Step<Vec<u8>> {
+        let place = self.place(it.place)?;
+        let mut walker = it.walker;
+        walker.walk(&self.places[place], it.wish, it.dt);
+        Ok(wire::write_stroll(&walker))
+    }
+
+    fn route(&mut self, it: Query) -> Step<Vec<u8>> {
+        let place = self.place(it.place)?;
+        Ok(wire::write_way(&self.places[place].navigator.route(it.from, it.to, it.radius)))
+    }
+
+    fn survey(&self, place: u32) -> Step<Vec<u8>> {
+        let place = self.place(place)?;
+        Ok(wire::write_grid(&self.places[place].navigator.grid))
+    }
+
+    /// Notes the bounds of the fish on a level.
+    fn describe(&mut self, place: u32, fish: Vec<Obstacle>) -> Step<Vec<u8>> {
+        let place = self.place(place)?;
+        self.places[place].fish = fish;
+        Ok(wire::write_done())
+    }
+
+    fn minds(&self, session: u32) -> Step<Vec<u8>> {
+        let session = self.session(session)?;
+        exchange::write_minds(&self.sessions[session])
+    }
+
+    fn serve(&mut self, body: &[u8]) -> Step<Vec<u8>> {
+        match wire::read_message(body)? {
+            Message::Campaign(seed) => Ok(wire::write_world(&generate(seed)?)),
+            Message::Forget(id) => self.forget(id),
+            Message::Route(it) => self.route(it),
+            Message::Build(order) => {
+                let (reply, place) = build(order)?;
+                self.places.push(place);
+                Ok(reply)
+            }
+            Message::Play(it) => self.play(it),
+            Message::Save(session, place) => self.save(session, place),
+            Message::Load(session, place, from) => self.load(session, place, from),
+            Message::Walk(it) => self.walk(it),
+            Message::Fish(place, fish) => self.describe(place, fish),
+            Message::Survey(place) => self.survey(place),
+            Message::Minds(session) => self.minds(session),
         }
     }
 }
@@ -164,7 +228,7 @@ fn serve(body: &[u8], places: &mut Vec<Place>) -> Step<Vec<u8>> {
 fn main() {
     let mut input = io::stdin();
     let mut output = io::stdout();
-    let mut places = Vec::new();
+    let mut keep = Keep { places: Vec::new(), sessions: Vec::new() };
     let mut header = [0u8; 4];
     while input.read_exact(&mut header).is_ok() {
         let length = u32::from_le_bytes(header) as usize;
@@ -175,7 +239,7 @@ fn main() {
         if input.read_exact(&mut body).is_err() {
             break;
         }
-        let reply = match serve(&body, &mut places) {
+        let reply = match keep.serve(&body) {
             Ok(reply) => reply,
             Err(why) => wire::write_error(why),
         };

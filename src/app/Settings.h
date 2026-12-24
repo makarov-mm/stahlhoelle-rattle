@@ -22,6 +22,7 @@ struct RenderCaps {
     bool smoothCharactersLoaded = true; // what the scene in memory was built with
     bool hardwareRtBlocked = false;     // hardware RT failed before on this driver; the player may ask for a retry
     bool hardwareRtRetry = false;       // a retry is due at the next launch
+    bool indirectLight = true;          // the renderer can trace the light between surfaces in Live RT
 };
 
 struct Settings {
@@ -29,12 +30,14 @@ struct Settings {
         MouseSensitivity,
         InvertY,
         FieldOfView,
+        CameraSway,
         SoundVolume,
         MusicVolume,
         Fullscreen,
         Vsync,
         RayTracer,
         RenderMode,
+        IndirectLight,
         AntiAliasingMode,
         Upscaling,
         CharacterDetail,
@@ -52,12 +55,15 @@ struct Settings {
     int mouseSensitivity = 100; // 10 .. 300 (%)
     bool invertY = false;
     int fov = 100;              // 80 .. 120 (horizontal degrees on 16:9)
+    bool cameraMotion = true;   // the eye sways with the stride and is shaken by landings, wounds and explosions
     int soundVolume = 100;      // 0 .. 100 (%)
     int musicVolume = 100;      // 0 .. 100 (%)
     bool fullscreen = true;
     bool vsync = true;
     bool computeBvh = false;    // prefer the software BVH compute tracer even where hardware RT works
     bool pathTraced = false;
+    // Live RT follows the light from surface to surface instead of estimating it. Unset: on with hardware ray tracing.
+    std::optional<bool> indirectLight;
     AntiAliasing antiAliasing = AntiAliasing::Taa;
     int renderScale = 100;      // 50, 58, 67 or 100 (%) of the output pixels on each axis
     // High model detail: subdivided, de-quantized character meshes and a second subdivision pass for weapons and
@@ -83,6 +89,9 @@ struct Settings {
     [[nodiscard]] bool usesComputeBvh(const RenderCaps &caps) const { return computeBvh || !caps.hardwareRt; }
     [[nodiscard]] bool usesSmoothCharacters(const RenderCaps &caps) const {
         return smoothCharacters.value_or(caps.ampleVideoMemory);
+    }
+    [[nodiscard]] bool usesIndirectLight(const RenderCaps &caps) const {
+        return caps.indirectLight && indirectLight.value_or(!usesComputeBvh(caps));
     }
     [[nodiscard]] bool canAdjustAA() const { return !pathTraced && renderScale == 100; }
     // Temporal upscaling (<100% scale) in Live RT always engages the temporal resolver.

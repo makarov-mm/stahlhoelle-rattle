@@ -28,7 +28,7 @@ class ScenePlan {
     std::vector<Picture> pictures;
     std::vector<Prop> props;
     std::vector<std::size_t> metalDecks;
-    std::shared_ptr<const Twin> twin;
+    std::shared_ptr<const rattle::Ticket> twin;
 
     // The geometry of one level, or of all if `level` is negative. `arenaLevel` is the level of a deathmatch, or
     // negative.
