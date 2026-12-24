@@ -15,6 +15,21 @@ static_assert(Deathmatch::participants == 6 && Deathmatch::bodiesPerFighter == 2
 static_assert(int(StepSurface::Air) == 0 && int(StepSurface::Concrete) == 1 && int(StepSurface::Metal) == 2 &&
               int(StepSurface::Water) == 3 && int(StepSurface::Count) == 4);
 
+void ArenaRules::change(int row, int direction) {
+    if (row == 0)
+        minutes = std::clamp(minutes + direction, 1, 30);
+    if (row == 1)
+        bots = std::clamp(bots + direction, 1, Deathmatch::botCount);
+    if (row == 2)
+        skill = (skill + direction + 3) % 3;
+}
+
+std::vector<std::string> ArenaRules::lines() const {
+    constexpr std::array names{"EASY", "NORMAL", "HARD"};
+    return {std::format("MINUTES   < {} >", minutes), std::format("BOTS   < {} >", bots),
+            std::format("DIFFICULTY   < {} >", names[skill]), "START MATCH"};
+}
+
 void Deathmatch::read(rattle::Reader &from) {
     from(remaining_, transformation_);
     fighters_.resize(from.count(7));

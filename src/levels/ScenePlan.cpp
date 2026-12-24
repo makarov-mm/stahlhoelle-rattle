@@ -54,7 +54,6 @@ enum class Part {
     Label,
     Plaque,
     Model,
-    Specimen,
     Light,
     Decoration,
     Emitter,
@@ -216,12 +215,6 @@ class PartReader {
             const Frame at = frame();
             const float brightness = real();
             return b_.model(text(), at, brightness);
-        }
-        case Part::Specimen: {
-            constexpr std::array models{"specimen_a07", "specimen_a08", "specimen_a09"};
-            static_assert(models.size() == kSpecimenBreeds.size());
-            const auto profile = specimenProfile(b_.room, scene_.pods.at(scene_.pods.size() - 1).mature);
-            return b_.model(models[profile.variant - 1], frame(), .8f); // the lamps of the capsule are strong
         }
         case Part::Light: {
             const auto [at, colour] = vectors<2>();

@@ -158,8 +158,10 @@ impl Battle<'_> {
     pub fn call(&mut self, call: &Call) -> u32 {
         self.clear();
         let mut random = Random::new(self.place.seed ^ call.number.wrapping_mul(1013));
-        let room = self.place.room_at(call.player);
-        let mut ground = Ground { player: call.player, room, used: Vec::new() };
+        // The player may be in the middle of a jump.
+        let floor = self.place.support(call.player, call.player.y);
+        let player = vec3(call.player.x, floor, call.player.z);
+        let mut ground = Ground { player, room: self.place.room_at(player), used: Vec::new() };
         for k in self.roster(call, &mut random) {
             if !call.boss() && call.number < 3 && self.breed(k).build.health > 160.0 {
                 continue;

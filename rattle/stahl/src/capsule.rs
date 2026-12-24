@@ -12,7 +12,7 @@ const ASIDE: [(f32, f32); 7] =
     [(0.0, 0.0), (0.38, 0.0), (-0.32, 0.0), (0.22, 0.52), (0.22, -0.52), (0.75, 0.0), (-0.62, 0.0)];
 
 /// Which mutant an incubator holds.
-fn mutant(capsule: &Incubator) -> u32 {
+pub fn mutant(capsule: &Incubator) -> u32 {
     if capsule.mature {
         1
     } else if capsule.room == ENTRANCES[stage::BASE].start {

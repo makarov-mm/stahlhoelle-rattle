@@ -7,7 +7,7 @@ use crate::geometry::{Vec3, between, flat, high, low, magnitude, vec3};
 use crate::machines::risen;
 use crate::model::stage;
 use crate::place::Place;
-use crate::session::{Effect, Report, Session, Status, Terms, effect, message};
+use crate::session::{Effect, Orders, Report, Session, Status, Terms, effect, message};
 use crate::walker::{Walker, Wish};
 
 const MESSAGE: f32 = 3.5; // The seconds for which a message stands.
@@ -44,7 +44,8 @@ pub struct Play<'a> {
 }
 
 impl<'a> Play<'a> {
-    pub fn new(place: &'a mut Place, now: &'a mut Session, status: Status, terms: Terms) -> Play<'a> {
+    pub fn new(place: &'a mut Place, now: &'a mut Session, status: Status, orders: Orders) -> Play<'a> {
+        let terms = Terms::new(orders, &now.run);
         let mut play = Play { place, now, status, terms, done: Report::new() };
         play.arrange();
         play
@@ -276,10 +277,14 @@ impl<'a> Play<'a> {
         }
     }
 
-    /// Lets him take a step after a tick, unless he has fallen or just appeared somewhere else. Explosions have
-    /// thrown him.
+    /// Lets him take a step after a tick, unless he has fallen or just appeared somewhere else, or everything
+    /// stands still. Explosions have thrown him.
     pub fn walk(&mut self, body: &mut Walker, wish: Wish, dt: f32) {
-        if self.done.started {
+        let halts = match &self.now.run {
+            Some(run) => run.halts(),
+            None => false,
+        };
+        if self.done.started || halts {
             return;
         }
         body.shove(self.now.shove);
@@ -322,7 +327,7 @@ impl<'a> Play<'a> {
         }
     }
 
-    fn locked(&self, door: usize) -> bool {
+    pub fn locked(&self, door: usize) -> bool {
         if self.in_match() {
             return false;
         }

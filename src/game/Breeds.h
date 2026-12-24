@@ -76,22 +76,9 @@ inline constexpr std::array<Breed, 3> kSpecimenBreeds{{
     {"specimen_a09_combat.mdl", {{{0, 8}, {8, 10}, {18, 8}, {26, 10}, {36, 5}, {41, 9}}}, 195, .43f, .84f},
 }};
 // clang-format on
-[[nodiscard]] constexpr const Breed &patrolBreed(const Spawn &spawn) {
-    return spawn.crawler ? kSpecimenBreeds[kCrawler - 1] : breedOf(spawn.kind);
-}
 inline constexpr unsigned kSpecimenPictures = kSpecimenBreeds[0].pictures() + kSpecimenLeapClip.count * kSubFrames;
 [[nodiscard]] constexpr unsigned specimenPictureBase(Kind original, unsigned pod) {
     return breedOf(original).pictures() + pod * kSpecimenPictures;
-}
-
-// What a capsule holds. rattle/stahl/src/capsule.rs has the same rule.
-struct SpecimenProfile {
-    unsigned variant; // one-based
-    float health;
-};
-[[nodiscard]] inline SpecimenProfile specimenProfile(int room, bool mature) {
-    const unsigned variant = mature ? 1u : room == sector::intake ? 2u : kCrawler;
-    return {variant, kSpecimenBreeds[variant - 1].health * enemyHealthScale()};
 }
 
 // The numbers of breeds.rs and battle.rs.

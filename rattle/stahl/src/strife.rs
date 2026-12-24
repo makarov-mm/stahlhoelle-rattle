@@ -157,6 +157,9 @@ impl Play<'_> {
     /// Lets the fallen leave what they had. Tarspawn burst.
     pub fn strip(&mut self, falls: &[(u32, Vec3)]) {
         self.done.kills += falls.len() as u32;
+        if let Some(run) = &mut self.now.run {
+            run.fresh += falls.len() as u32;
+        }
         for fall in falls {
             let (kind, at) = *fall;
             if kind == kind::TARSPAWN {
@@ -269,9 +272,9 @@ impl Play<'_> {
     pub fn compete(&mut self, player: Vec3, dt: f32) {
         let turn = Turn {
             dt,
-            skipped: self.terms.skipped,
+            skipped: self.terms.orders.skipped,
             feet: player,
-            yaw: self.terms.yaw,
+            yaw: self.terms.orders.yaw,
             dead: self.status.dead,
             kit: self.status.kit,
         };

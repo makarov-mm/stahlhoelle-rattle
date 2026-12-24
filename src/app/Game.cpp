@@ -270,7 +270,7 @@ void run(const Options &opt) {
     Mode mode = capture ? Mode::Playing : Mode::Menu;
     bool begun = capture; // a game is under way that the menu can go back to
     int chosen = 0;
-    auto &run = session.run;
+    auto &run = station.run;
     auto &records = session.records;
     records.load(saveDir);
     Modifier modifier = Modifier::Standard;
@@ -407,8 +407,11 @@ void run(const Options &opt) {
             render->resetHistory();
         };
         // Starts again at the intake with a fresh garrison.
-        const auto restart = [&] {
-            session.reset(scene);
+        const auto restart = [&](bool nextCampaign = false) {
+            if (nextCampaign)
+                session.renew(scene);
+            else
+                session.reset(scene);
             if (scene.loadedLevel > 0) {
                 const auto &arrival = kArrivals[scene.loadedLevel];
                 player.arrive(arrival.feet, arrival.yaw);
@@ -423,19 +426,16 @@ void run(const Options &opt) {
                 chosen = 0;
                 return;
             }
-            run = {};
-            run.type = type;
-            run.seed = seed;
-            run.stage = level;
-            if (type == GameType::Daily)
-                level = Challenge::dailyLevel(seed);
-            if (run.arena() || !freshPreview || type == GameType::Daily || level != scene.loadedLevel)
-                buildWorld(seed, Difficulty::Normal, run.arena() ? level : -1, level);
+            Trial choice{.type = type,
+                         .seed = seed,
+                         .stage = type == GameType::Daily ? Challenge::dailyLevel(seed) : level};
+            if (choice.arena() || !freshPreview || type == GameType::Daily || level != scene.loadedLevel)
+                buildWorld(seed, Difficulty::Normal, choice.arena() ? level : -1, choice.stage);
             else
-                run.seed = campaignSeed;
+                choice.seed = campaignSeed;
             freshPreview = false;
             restart();
-            session.start(scene, modifier);
+            session.start(scene, choice, modifier);
             state.flags &= ~(kHelpShown | kHudHidden);
             noticeLife = 0;
             mode = Mode::Playing;
@@ -620,7 +620,7 @@ void run(const Options &opt) {
                     mode = Mode::Records;
                     chosen = 0;
                 } else if (choice == MenuAction::EndMatch) {
-                    run.end(false, "RUN ENDED");
+                    run.giveUp();
                     mode = station.match ? Mode::Results : Mode::RunResults;
                 } else if (choice == MenuAction::Load) {
                     mode = Mode::Slots;
@@ -690,25 +690,19 @@ void run(const Options &opt) {
             if (input.step)
                 sound.play(Cue::MenuMove);
             if (input.back) {
-                run.end(false, "RUN ENDED");
+                run.giveUp();
                 mode = Mode::RunResults;
                 chosen = 0;
-            } else if (input.accept && run.choose(chosen, station, scene, player.position())) {
+            } else if (input.accept && station.choose(scene, chosen, player.position())) {
                 sound.play(Cue::MenuChoose);
                 if (!run.between) {
                     if (run.type == GameType::Expedition) {
                         if (run.stage == 0) {
-                            const auto kit = station.loadout;
-                            const float ward = station.protection;
-                            buildWorld(++run.seed, Difficulty::Normal);
-                            restart();
-                            station.loadout = kit;
-                            station.loadout.keys = 0;
-                            station.protection = ward;
+                            buildWorld(run.seed, Difficulty::Normal);
+                            restart(true);
                         } else
                             station.advance();
                         enterLevel(run.stage);
-                        run.nextFloor(station);
                         const auto &arrival = kArrivals[run.stage];
                         player.arrive(arrival.feet, arrival.yaw);
                         station.tick(scene, player.position(), 0);
@@ -721,7 +715,6 @@ void run(const Options &opt) {
         } else if (mode == Mode::RunResults) {
             if (input.back || input.accept) {
                 restart();
-                run = {};
                 begun = false;
                 mode = Mode::Menu;
                 selectMenuItem(MenuAction::Modes);
@@ -787,7 +780,6 @@ void run(const Options &opt) {
                 sound.play(Cue::MenuMove);
             if (input.back || (input.accept && resultAction == ResultAction::MainMenu)) {
                 restart();
-                run = {};
                 mode = Mode::Menu;
                 begun = false;
                 lines = mainMenu().labels();
@@ -815,7 +807,7 @@ void run(const Options &opt) {
                 if (!freshPreview)
                     buildWorld(std::random_device{}(), selected);
                 else
-                    setDifficulty(selected, &scene);
+                    difficulty = selected;
                 freshPreview = false;
                 restart();
                 checkpoint->confirmNewGame();
@@ -961,17 +953,14 @@ void run(const Options &opt) {
         }
         const CameraView v = photoMode || cameraCapture ? photo.view(aspect) : playerView;
 
-        if (playing && !station.dead && input.use && run.openShop(scene, p)) {
-            mode = Mode::Reward;
-            chosen = 0;
-        }
         if (std::exchange(run.siren, false))
             sound.play(Cue::Siren);
-        const bool fieldUse = playing && !station.dead && run.field() && input.use;
-        if (fieldUse && run.interact(scene, p)) {
-            sound.play(Cue::Gate);
-            if (run.finished) {
-                mode = Mode::RunResults;
+        if (playing && !station.dead && input.use && (run.field() || run.shopOpen())) {
+            const auto used = station.use(scene, p);
+            if (used == Station::Used::Mission)
+                sound.play(Cue::Gate);
+            if (run.halted) {
+                mode = run.finished ? Mode::RunResults : Mode::Reward;
                 chosen = 0;
             }
         }
@@ -1095,7 +1084,7 @@ void run(const Options &opt) {
             saveRecords();
         }
         if (mode == Mode::Reward && previousMode != Mode::Reward && !capture) {
-            records.record(run, run.score(), false, false);
+            records.record(run, run.score, false, false);
             saveRecords();
             sound.play(Cue::Protect);
         }

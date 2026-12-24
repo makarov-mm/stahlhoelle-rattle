@@ -3,8 +3,17 @@
 #include <algorithm>
 
 void GameSession::reset(Scene &scene) {
-    player = Player{};
     station = Station{};
+    clear(scene);
+}
+
+void GameSession::renew(Scene &scene) {
+    station.renew();
+    clear(scene);
+}
+
+void GameSession::clear(Scene &scene) {
+    player = Player{};
     countedKills = 0;
     scene.freezeFx = false;
     scene.brokenLights = 0;
@@ -33,13 +42,14 @@ void GameSession::reset(Scene &scene) {
     ++scene.revision;
 }
 
-void GameSession::start(Scene &scene, Modifier modifier) {
-    run.begin(station, scene, modifier);
+void GameSession::start(Scene &scene, const Trial &chosen, Modifier modifier) {
+    if (chosen.arena()) {
+        station.run = Challenge(chosen);
+        station.startMatch(scene, chosen.stage, chosen.seed, chosen.type == GameType::Infection, arenaRules);
+    } else
+        station.startRun(scene, chosen, modifier);
 
-    if (run.arena())
-        station.startMatch(scene, run.stage, run.seed, run.type == GameType::Infection, arenaRules);
-
-    const auto &arrival = kArrivals[run.stage];
+    const auto &arrival = kArrivals[chosen.stage];
     station.tick(scene, arrival.feet, 0);
 
     if (station.match)
@@ -60,6 +70,7 @@ void GameSession::countKills() {
 }
 
 void GameSession::record_result() {
+    const Challenge &run = station.run;
     if (station.match) {
         const Deathmatch &match = *station.match;
         const bool infection = run.type == GameType::Infection;
@@ -67,5 +78,5 @@ void GameSession::record_result() {
         const unsigned points = static_cast<unsigned>(std::max(0, match.frags(0))) + (infection && won ? 100u : 0u);
         records.record(run, points, won);
     } else
-        records.record(run, run.score(), run.victory);
+        records.record(run, run.score, run.victory);
 }

@@ -2,9 +2,9 @@
 
 CAMPAIGNS_DIGEST covers the campaigns for SEEDS, SCENES_DIGEST a built level of some of them, FIGHTS_DIGEST what
 the enemies do in two of these levels, RUNS_DIGEST how a player gets from the entrance to the portal of two more,
-and MATCHES_DIGEST two matches against bots. They come from builds that were compared with the C++ code that the
-worker has replaced. Change them only on purpose: the same seed then gives another campaign, or the same game goes
-on in another way.
+TRIALS_DIGEST all challenges on two levels, and MATCHES_DIGEST two matches against bots. They come from builds that
+were compared with the C++ code that the worker has replaced. Change them only on purpose: the same seed then gives
+another campaign, or the same game goes on in another way.
 """
 import collections
 import hashlib
@@ -19,17 +19,19 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 BINARY = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "bin/Release/stahl_plan"
-PROTOCOL = 13  # as in RattleLink.h
+PROTOCOL = 14  # as in RattleLink.h
 SEEDS = range(200)
 CAMPAIGNS_DIGEST = "590fa57e5a52b4e8d39c0ce39456801769f38207d95df76dd185f1667ec52633"
-SCENES_DIGEST = "d2352a637b9bf6e645de67b9516a8b5a7211cd504b6ac0ef7f58bcfff5e91ce3"
+SCENES_DIGEST = "026efa57bfe6cb1140f705a5b36c012389892da97da9d6c33f27070049bad89f"
 FIGHTS = (0, 2), (2, 4)  # the seed and the level
-FIGHTS_DIGEST = "04bec6dc70cc1ed9fb328d53c1577b13ba9b7de095121e1e23648bc48e3d9036"
+FIGHTS_DIGEST = "234f895b9b0d772df46421bffe1e696a44f5fa01c8813de0439d13388c8d9dc9"
 RUNS = (3, 2), (4, 7)
-RUNS_DIGEST = "9de426d9f99d673c6a731573791b56a2ab0acd93ba001b878fc1f1ff04d72b17"
-LEVELS, KEYCARD, SCRAG, FISH, RESERVOIR, STOREY = 9, 14, 9, 12, 6, 10.4
+RUNS_DIGEST = "a4e53adbd51d4ed12fdbf9c04312994026d49930be7fb0f46293ced2d674bfd0"
+TRIALS = (3, 0), (4, 7)
+TRIALS_DIGEST = "99e3aa0d8771304e0bd14ced866eda652d891c6ed5429566bba833d63e1f67a0"
+LEVELS, SHELLS, KEYCARD, SCRAG, FISH, RESERVOIR, STOREY = 9, 2, 14, 9, 12, 6, 10.4
 MATCHES = (0, RESERVOIR, False), (1, 2, True)  # the seed, the level, and whether the fallen turn into mutants
-MATCHES_DIGEST = "506cffc29a1d6be85664221a4f84c49860cc836b6ad4daa708cd725da91c9f9b"
+MATCHES_DIGEST = "e5b4a6fdda65b6cec46965ce1c5aa28115231bdb49728e78e271bf627115e89d"
 REFUSED = b"\1\0\0\0"
 
 # What the game sends with each order: the feet and the yaw of each arrival. Then there are, for each kind of
@@ -47,9 +49,9 @@ BREEDS = ((7, 16, 8, 10, 4, 14, 80, .38, 1.75), (9, 8, 12, 8, 6, 9, 25, .36, .95
           (8, 10, 8, 10, 5, 9, 165, .35, 1.05), (8, 10, 8, 10, 5, 9, 195, .43, .84))
 
 # The number of words of each kind of part, without the text at its end, and some of the kinds.
-PARTS = (2, 7, 1, 8, 8, 7, 10, 14, 11, 14, 15, 19, 9, 9, 8, 7, 9, 16, 7, 4, 6, 4, 5, 12, 7, 4, 2, 22, 19)
-SOLID, BLOCK, TEXTS, ROOM, LIFT, POD, DOOR, PUMP = 4, 5, {12, 13, 14}, 0, 21, 23, 26, 28
-VISIBLE = {1, 2, 3, *range(6, 16)}  # what is left out until a level is loaded
+PARTS = (2, 7, 1, 8, 8, 7, 10, 14, 11, 14, 15, 19, 9, 9, 8, 9, 16, 7, 4, 6, 4, 5, 12, 7, 4, 2, 22, 19)
+SOLID, BLOCK, TEXTS, ROOM, LIFT, POD, DOOR, PUMP = 4, 5, {12, 13, 14}, 0, 20, 22, 25, 27
+VISIBLE = {1, 2, 3, *range(6, 15)}  # what is left out until a level is loaded
 
 
 def request(seed):
@@ -405,11 +407,12 @@ def check_scene(campaign, seed):
 
 
 # What can happen in a game, and the groups of what is drawn there.
-TICK, FIRE, CALL, HURT, START, SHOW, BLAST, HARM, HEAR, ARRANGE = range(1, 11)
-ENEMY, MUTANT, BODY, ITEM, PACK, THING, MISSILE, SHOT = range(8)
+TICK, FIRE, BEGIN, START, USE, CHOOSE, SHOW, BLAST, HARM, HEAR, ARRANGE = range(1, 12)
+ENEMY, MUTANT, BODY, ITEM, PACK, THING, MISSILE, SHOT, EXHIBIT = range(9)
 WALK, ATTACK, DEATH = 1, 3, 5
 SHOTGUN, NAILGUN, ROCKETS = 1, 3, 6
-MESSAGE_KEY, MESSAGE_BREACH = 7, 9
+MESSAGE_KEY, MESSAGE_BREACH, MESSAGE_SURGE = 7, 9, 18
+SHOP, MISSION = 1, 2  # what somebody can use
 AROUND = (1.1, 0), (.8, .8), (0, 1.1), (-.8, .8), (-1.1, 0), (-.8, -.8), (0, -1.1), (.8, -.8)
 
 # What both sides know about a game, and the number of its words of each kind.
@@ -418,6 +421,13 @@ STATUS = ("health armour shells nails rockets cells axe shotgun super_shotgun na
           "open_high here x y z").split()
 STATUS_FORM = "2f14I3f2I3f4I3f"
 WALKER_FORM = "8f3I4fIf"  # the feet, the yaw, the speeds, and what else his body knows
+
+# The kinds of challenges, and how one stands.
+SURVIVAL, BLACKOUT, EXPEDITION, DAILY, BOSS_RUSH, EXTRACTION = range(6)
+Trial = collections.namedtuple("Trial", "seed level floor wave kills cleared credits loot score seconds why won "
+                               "between halts first second third curses done targets charge light dark lockdown "
+                               "event reload siren advice x y z distance home")
+TRIAL_FORM = "9If10If4If2I3f2I"
 
 
 def furniture(scene, lifts=False):
@@ -464,8 +474,11 @@ class Turn(Report):
         self.maybe("3f")
         self.scalded, self.struck, self.felled, self.jolt, self.kills, self.items, self.refused = self.take("3If3I")
         self.message, _, self.raised, self.stowed, self.started = self.take("5I")
-        self.takes, self.heard, self.steps, self.volleys, self.treads, self.effects = map(
-            self.all, ("I", "I3fI", "3fI", "I3f", "I3f", "I7f"))
+        self.takes = self.all("I")
+        trial = self.maybe(TRIAL_FORM)
+        self.trial = Trial(*trial) if trial else None
+        self.heard, self.steps, self.volleys, self.treads, self.effects = map(
+            self.all, ("I3fI", "3fI", "I3f", "I3f", "I7f"))
         self.drained, = self.take("f")
         self.doors, self.rides, self.bodies = map(self.all, ("If", "2f", "I6f"))
         self.told = self.at  # So far, it doesn't depend on what the game has been told before.
@@ -482,17 +495,17 @@ class Turn(Report):
 def play(session, place, fresh, whole, status, terms, event, form="", *values):
     """A request about a game."""
     head = struct.pack("<6I" + STATUS_FORM, PROTOCOL, 5, session, place, fresh, whole, *(status[k] for k in STATUS))
-    return head + struct.pack("<5f5I2fI" + form, *terms, event, *values)
+    return head + struct.pack("<I2fI" + form, *terms, event, *values)
 
 
 class Game:
     """A game that the worker keeps. The test takes the part of the other side: it remembers what both of them know,
     how everything is drawn, and where the player is."""
 
-    def __init__(self, worker, place, session, waves=False):
+    def __init__(self, worker, place, session, difficulty=1):
         self.worker, self.place, self.session, self.fresh = worker, place, session, True
         self.status = dict.fromkeys(STATUS, 0) | {"health": 100.0, "axe": 1}
-        self.terms = [1.0, 1.0, 1.0, 1.0, .7, 20, waves, 0, 0, 0, 0.0, 0.0]
+        self.terms = [difficulty, 0.0, 0.0]  # also where the player looks, and the time that the game has skipped
         self.drawn, self.bodies, self.doors, self.walker, self.turns = {}, {}, {}, None, []
 
     def request(self, event, form="", *values, whole=False):
@@ -564,6 +577,13 @@ def act_of(breed, picture):
     return None
 
 
+def begin(worker, session, kind, seed, level, gift=0, wave=1):
+    """A challenge."""
+    game = Game(worker, 1, session)
+    game.tell(BEGIN, "5I3f", kind, seed, level, gift, wave - 1, *ARRIVALS[level][:3])
+    return game
+
+
 def check_bodies(game, boxes, posts, breeds):
     """Nobody walks into anything that is higher than a step."""
     for number, post in posts.items():
@@ -632,11 +652,10 @@ def check_fight(campaign, seed, level):
 
         # The third wave has some more enemies, and the fifth one a boss.
         for number in (3, 5):
-            game = Game(worker, 1, 100 + number, waves=True)
-            size = game.tell(CALL, "I3f2I", level, *arrival, number, 0).answer
+            game = begin(worker, 100 + number, SURVIVAL, seed, level, wave=number)
             turn = game.tick(0.0, *arrival)
             called = [it[3:6] for (group, _), it in turn.drawn.items() if group == ENEMY and it.shown]
-            assert len(called) == turn.standing == size == 8, "a wave of the wrong size"
+            assert len(called) == turn.standing == 8, "a wave of the wrong size"
             assert bool(turn.boss) == (number == 5), "a boss in the wrong wave"
             assert all(2.7 < math.dist(at, arrival) < 14.1 for at in called), "a wave in the wrong place"
             assert all(math.dist(a, b) > 1.79 for a, b in itertools.combinations(called, 2)), "a crowd"
@@ -749,6 +768,26 @@ def check_run(campaign, seed, level):
     return [turn.data for turn in game.turns]
 
 
+def check_lift(seed):
+    """Whoever jumps on a lift while it goes up comes down on it again."""
+    with Worker() as worker:
+        scene = Scene(worker.ask(order(seed, 0)))
+        game = Game(worker, 1, 100)
+        game.status["elapsed"] = 3.0
+        lift = next(i for i, (up, _) in enumerate(game.tick(0.0, *ARRIVALS[0][:3]).rides) if up > 0)
+        across, (_, top), along = scene.obstacles[scene.lifts[lift]]
+        x, z = sum(across) / 2, sum(along) / 2
+        game.tick(1 / 60, x, top, z)
+        slay(game)
+        for start in range(30):
+            game.status |= {"health": 100.0, "elapsed": start / 10}
+            game.arrive(x, top + game.tick(0.0, x, top, z).rides[lift][0], z)
+            for t in range(120):
+                turn = game.step(1 / 120, 0.0, 0.0, jump=t == 0)
+                assert game.walker[1] > top + turn.rides[lift][0] - .001, "a lift that somebody falls through"
+            assert game.walker[8], "nobody stays in the air for so long"
+
+
 def load(session, place, data):
     return struct.pack("<4I", PROTOCOL, 7, session, place) + data
 
@@ -784,6 +823,129 @@ def check_saves(worker, game):
     for bad in (data[:-4], data + bytes(4), bytes(len(data)), b""):
         assert worker.ask(load(400, game.place, bad))[:4] == REFUSED, "loaded a damaged file"
     assert worker.ask(forget(200)) == bytes(4)
+
+
+def check_supplies(campaign, seed):
+    """On each difficulty, the shells of a level are enough for its enemies and for what breaks out of incubators."""
+    reply = Reply(campaign)
+    with Worker() as worker:
+        scene = Scene(worker.ask(order(seed, 0)))
+        shells = as_vectors([word for item, *at in scene.pickups if item == SHELLS for word in at])
+        homes = levels_of(reply.rooms, shells)
+        for level, (difficulty, scale) in itertools.product(range(LEVELS), enumerate((.72, 1, 1.22, 1.48))):
+            enemies = [BREEDS[-1 if reply.spawns[i][8] else reply.spawns[i][0]] for i in troop(reply, scene, level)]
+            enemies += [BREEDS[-3 if pod[-1] else -2 if pod[0] == 0 else -1] for pod in scene.pods
+                        if reply.rooms[pod[0]][6] == level]
+            shots = sum(math.ceil(single(single(breed[6] * single(scale)) / 28)) for breed in enemies)
+            boxes = [at for at, home in zip(shells, homes) if home == level]
+            game, size = Game(worker, 1, 100, difficulty), 0
+            for at in boxes[-1:] * 3:  # Nobody can carry more than a hundred at once.
+                game.status |= {"health": 100.0, "shells": 0}
+                size += game.tick(1 / 60, *at).status["shells"]
+            assert worker.ask(forget(100)) == bytes(4)
+            assert size >= 20 and size * len(boxes) >= 1.64 * shots, "too few shells"
+
+
+def slay(game):
+    """Blows up every enemy who is there."""
+    for body in list(game.bodies.values()):
+        if body[4] > body[1]:
+            game.blast([(a + b) / 2 for a, b in zip(body[:3], body[3:])], .5, 100000.0)
+
+
+def check_waves(worker, seed, level, kind, waves):
+    """Holds out for some waves, and takes whatever is offered after them. Returns the game."""
+    arrival = ARRIVALS[level][:3]
+    game = begin(worker, 100 + kind, kind, seed, level)
+    for wave in range(1, waves + 1):
+        turn = game.tick(1 / 120, *arrival)
+        assert turn.trial.wave == wave and turn.standing and not turn.trial.halts, "an empty wave"
+        assert (turn.message == MESSAGE_SURGE) == (kind == SURVIVAL and wave % 3 == 0 and wave % 5 > 0)
+        sirens = 0
+        for _ in range(500):
+            game.status["protection"] = 9.0
+            turn = game.tick(1 / 60, *arrival)
+            sirens += turn.trial.siren
+        assert bool(sirens) == (kind == BOSS_RUSH), "a boss without strikes"
+        slay(game)
+        turn = game.tick(1 / 120, *arrival)
+        assert turn.trial.cleared == wave and turn.trial.between == (kind == SURVIVAL or wave < waves)
+        if kind == SURVIVAL:
+            assert not turn.trial.halts and game.drawn[EXHIBIT, 0].shown, "no shop"
+            assert game.tell(USE, "3f", *arrival).answer == SHOP
+            for offer in range(4):
+                credit, price = game.turns[-1].trial.credits, (30, 40, 50, 100)[offer]
+                turn = game.tell(CHOOSE, "I3f", offer, *arrival)
+                assert turn.answer <= (credit >= price) and turn.trial.credits == credit - turn.answer * price, "debts"
+        if wave < waves:
+            assert game.tell(CHOOSE, "I3f", 4 if kind == SURVIVAL else wave % 3, *arrival).answer, "no next wave"
+    return game
+
+
+def check_mission(worker, seed, level, kind):
+    """Goes to all places of a mission and back, shortly before the lockdown. Returns the game."""
+    game = begin(worker, 100 + kind, kind, seed, level, gift=3)
+    trial = game.tick(1 / 60, *ARRIVALS[level][:3]).trial
+    for number in range(trial.targets):
+        game.status["protection"] = 9.0
+        game.terms[2] = 480.0 if number == 1 else 0.0  # Then, the hall begins to come down.
+        assert not trial.halts and trial.done == number, "a mission that is over too early"
+        at = trial.x, trial.y, trial.z
+        turn = game.tick(1 / 60, *at)
+        assert game.drawn[EXHIBIT, number].shown and turn.effects, "nothing to see at the next place"
+        wreck, falls = game.drawn[EXHIBIT, 8], kind == EXTRACTION and number == 1
+        assert number > 1 or (wreck.shown and wreck.picture == 6) == turn.trial.siren == falls, "no wreckage"
+        turn = game.tell(USE, "3f", *at)
+        assert turn.answer == MISSION and turn.trial.done == number + 1, "a place that nobody can use"
+        trial = turn.trial
+    game.terms[2] = 200.0
+    turn = game.tick(1 / 60, *ARRIVALS[level][:3])
+    assert not turn.trial.halts and turn.trial.lockdown == (kind == EXTRACTION), "no lockdown"
+    turn = game.tell(USE, "3f", *ARRIVALS[level][:3])
+    assert turn.trial.won and turn.trial.halts and turn.trial.score > 9000 + turn.trial.loot, "no way out"
+    return game
+
+
+def check_floors(worker, seed, floors):
+    """Goes down so many floors, also into the next campaign. Returns the game."""
+    game = begin(worker, 100 + EXPEDITION, EXPEDITION, seed, 0)
+    for floor in range(1, floors + 1):
+        level = (floor - 1) % LEVELS
+        if floor > 1 and level == 0:
+            assert worker.ask(forget(1)) == bytes(4)
+            Scene(worker.ask(order(seed + floor // LEVELS, 0)))
+            game.fresh, game.drawn, game.bodies, game.doors = True, {}, {}, {}
+        game.status |= {"complete": 0, "fade": 0.0, "here": 0}
+        for _ in range(60):
+            game.status["health"] = 100.0
+            turn = game.tick(1 / 60, *ARRIVALS[level][:3])
+        assert turn.trial.floor == floor and turn.trial.level == level and not turn.trial.halts
+        game.status |= {"complete": 1, "fade": 1.0}
+        turn = game.tick(1 / 60, *ARRIVALS[level][:3])
+        offers = turn.trial[14:17]
+        assert turn.trial.halts and turn.trial.cleared == floor and len(set(offers)) == 3 and max(offers) < 10
+        assert game.tell(CHOOSE, "I3f", floor % 3, 0.0, 0.0, 0.0).answer
+    game.check()
+    return game
+
+
+def check_trials(seed, level):
+    """Plays all challenges. Returns the replies."""
+    turns = []
+    with Worker() as worker:
+        Scene(worker.ask(order(seed, level)))
+        for day in range(4):
+            game = begin(worker, 100 + day, DAILY, day, level, gift=2)
+            assert abs(game.turns[-1].trial.reload - (1, 1, .6, 1.4)[day]) < .001, "another daily rule"
+            game.status |= {"complete": 1, "fade": 1.0}
+            assert game.tick(1 / 60, *ARRIVALS[level][:3]).trial.won, "a day without an end"
+            assert worker.ask(struct.pack("<4I", PROTOCOL, 6, 100 + day, 1))[:4] == REFUSED, "saved a challenge"
+            assert worker.ask(forget(100 + day)) == bytes(4)
+        for game in (check_waves(worker, seed, level, SURVIVAL, 7), check_waves(worker, seed, level, BOSS_RUSH, 5),
+                     check_mission(worker, seed, level, BLACKOUT), check_mission(worker, seed, level, EXTRACTION),
+                     check_floors(worker, seed, 11)):
+            turns += [turn.data for turn in game.turns]
+    return turns
 
 
 PLAYER, PACE = 0, 1 / 30
@@ -893,9 +1055,11 @@ def check_refusals():
                game.request(TICK, "4fI", 1 / 60, *here, 1), game.request(TICK, "4fI", math.nan, *here, 0),
                game.request(TICK, "4fI", 1 / 60, 0.0, math.inf, 0.0, 0),
                strange(weapon=8), strange(shells=1000), strange(axe=2), strange(health=math.nan),
-               game.request(CALL, "I3f2I", LEVELS, *here, 1, 0), game.request(CALL, "I3f2I", 0, *here, 0, 0),
+               *(game.request(BEGIN, "5I3f", *rules, *here) for rules in (
+                   (6, 0, 0, 0, 0), (SURVIVAL, 0, LEVELS, 0, 0), (SURVIVAL, 0, 0, 4, 0), (SURVIVAL, 0, 0, 0, 1000))),
                *(game.request(START, "6I3f", *rules, *here) for rules in (
                    (LEVELS, 0, 0, 0, 1, 1), (0, 0, 0, 30, 1, 1), (0, 0, 0, 0, 5, 1), (0, 0, 0, 0, 1, 3))),
+               game.request(USE, "3f", *here[:2], math.nan), game.request(CHOOSE, "I3f", 5, *here),
                game.request(HARM, "2If", 0, 0, 1.0), game.request(HEAR, "I4f", 0, *here, 9.0),
                game.request(ARRANGE, "I7f", 0, *here, *[0.0] * 4), struct.pack("<3I", PROTOCOL, 11, 100),
                struct.pack("<4I", PROTOCOL, 6, 101, 1), struct.pack("<4I", PROTOCOL, 6, 100, 3), forget(3), survey(3),
@@ -931,18 +1095,22 @@ def main():
     digest = hashlib.sha256(b"".join(ask(orders))).hexdigest()
     assert digest == SCENES_DIGEST, f"other levels: {digest}"
     malformed = len(malformed) + check_refusals()
+    for seed in (0, 1):
+        check_supplies(campaigns[seed], seed)
+    check_lift(0)
     for seed, level in FIGHTS:
         check_stairs(campaigns[seed], seed, level)
     fights = [turn for seed, level in FIGHTS for turn in check_fight(campaigns[seed], seed, level)]
     runs = [turn for seed, level in RUNS for turn in check_run(campaigns[seed], seed, level)]
+    trials = [turn for trial in TRIALS for turn in check_trials(*trial)]
     matches = [turn for match in MATCHES for turn in check_match(*match)]
     for name, turns, known in (("fights", fights, FIGHTS_DIGEST), ("runs", runs, RUNS_DIGEST),
-                               ("matches", matches, MATCHES_DIGEST)):
+                               ("challenges", trials, TRIALS_DIGEST), ("matches", matches, MATCHES_DIGEST)):
         digest = hashlib.sha256(b"".join(turns)).hexdigest()
         assert digest == known, f"other {name}: {digest}"
     print(f"Passed: {len(SEEDS)} known campaigns, {len(orders)} known levels, {routes} shortest routes, "
-          f"{len(FIGHTS)} known fights, {len(RUNS)} known runs, {len(MATCHES)} known matches, "
-          f"{malformed} bad requests refused")
+          f"{len(FIGHTS)} known fights, {len(RUNS)} known runs, {len(TRIALS)} known sets of challenges, "
+          f"{len(MATCHES)} known matches, {malformed} bad requests refused")
 
 
 if __name__ == "__main__":

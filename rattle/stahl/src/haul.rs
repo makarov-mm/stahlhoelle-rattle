@@ -2,16 +2,18 @@
 
 use crate::arms::{ARMOUR_SUIT, FULL_HEALTH, GUNS, MEDKIT, SHELLS, SUPPLIES, weapon, weapon_of};
 use crate::battle::standing;
+use crate::capsule::mutant;
 use crate::enemies::Placement;
-use crate::geometry::{Vec3, flat, low, magnitude, sin};
+use crate::geometry::{Vec3, flat, high, low, magnitude, sin};
 use crate::levels::ENTRANCES;
-use crate::model::{Pickup, item, stage};
+use crate::model::{CRAWLER, Pickup, item, stage};
 use crate::play::{Play, drained};
 use crate::session::{group, message, take};
 
 const GRAB: f32 = 0.9; // Metres.
 const REACH_UP: f32 = 1.2;
 const WARD: f32 = 30.0; // Seconds.
+const MARGIN: f32 = 1.65; // How many times the shells are there that a good shot needs.
 
 /// The rounds in the backpacks of the first kinds of enemies. The others carry nothing.
 const PACK_ROUNDS: [[u32; 4]; 9] = [
@@ -135,7 +137,36 @@ impl Play<'_> {
     }
 
     fn box_of(&self, ammo: usize) -> u32 {
-        if ammo == SHELLS { self.terms.shells } else { SUPPLIES[ammo].0 }
+        if ammo == SHELLS { self.shells() } else { SUPPLIES[ammo].0 }
+    }
+
+    /// The shells in a box. Together, those of a level are enough for its enemies and for everything that can
+    /// break out of the incubators there.
+    fn shells(&self) -> u32 {
+        let (level, shot) = (self.level(), GUNS[weapon::SHOTGUN].damage);
+        let mut damage = 0.0;
+        for id in &self.place.patrols[level] {
+            let spawn = self.place.spawns[*id];
+            damage += shot * self.shots(spawn.kind, if spawn.crawler { CRAWLER } else { 0 });
+        }
+        for pod in &self.place.pods {
+            if self.place.sectors[pod.room].level == level {
+                damage += shot * self.shots(0, mutant(pod));
+            }
+        }
+        let mut boxes = 0;
+        for i in 0..self.place.pickups.len() {
+            let here = self.place.sectors[self.place.shelves[i]].level == level;
+            boxes += (here && self.place.pickups[i].item == item::SHELLS) as u32;
+        }
+        let each = (MARGIN * damage / (shot * high(boxes as f32, 1.0))).ceil();
+        if each > SUPPLIES[SHELLS].0 as f32 { each as u32 } else { SUPPLIES[SHELLS].0 }
+    }
+
+    /// The shots from a shotgun that an enemy takes.
+    fn shots(&self, kind: u32, mutant: u32) -> f32 {
+        let health = self.place.breeds.of(kind, mutant).build.health * self.terms.toughness;
+        (health / GUNS[weapon::SHOTGUN].damage).ceil()
     }
 
     /// Takes as many rounds as the player can carry. Returns how many that are.

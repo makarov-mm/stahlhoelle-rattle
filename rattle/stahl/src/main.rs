@@ -12,6 +12,7 @@ mod breeds;
 mod canvas;
 mod capsule;
 mod cells;
+mod challenge;
 mod chamber;
 mod conduct;
 mod contact;
@@ -30,6 +31,7 @@ mod graph;
 mod gunfire;
 mod halls;
 mod haul;
+mod hazards;
 mod intake;
 mod interior;
 mod kit;
@@ -39,6 +41,7 @@ mod level;
 mod levels;
 mod loose;
 mod machines;
+mod missions;
 mod model;
 mod navigation;
 mod pictures;
@@ -152,10 +155,21 @@ impl Keep {
         Ok(wire::write_done())
     }
 
+    /// Begins a game, or the next campaign of a challenge.
+    fn begin(&mut self, id: u32, place: usize) {
+        let mut new = Session::new(id, &self.places[place]);
+        if let Ok(at) = self.session(id) {
+            new.run = self.sessions[at].run.take();
+            self.sessions[at] = new;
+        } else {
+            self.sessions.push(new);
+        }
+    }
+
     fn play(&mut self, it: Request) -> Step<Vec<u8>> {
         let place = self.place(it.place)?;
         if it.fresh {
-            self.sessions.push(Session::new(it.session, &self.places[place]));
+            self.begin(it.session, place);
         }
         let session = self.session(it.session)?;
         if !self.sessions[session].fits(&self.places[place]) {

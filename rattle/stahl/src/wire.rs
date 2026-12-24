@@ -12,7 +12,7 @@ use crate::scene::{Arrival, Order, Scene};
 use crate::walker::{Walker, Wish};
 
 /// Raise this with `kProtocol` in `RattleLink.h`.
-const PROTOCOL: u32 = 13;
+const PROTOCOL: u32 = 14;
 
 pub enum Message<'a> {
     Campaign(u32),

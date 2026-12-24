@@ -14,19 +14,16 @@ StepResult GameLoop::advance(GameSession &session, Scene &scene, Movement move, 
         return StepResult::Playing;
 
     Station &station = session.station;
-    Challenge &run = session.run;
+    const Challenge &run = station.run;
     Player &player = session.player;
-    run.catchUp(station, skipped);
+    station.skip(skipped);
     jumping = dt > 0 && (jumping || jump);
 
     for (stepClock += dt; stepClock >= kPhysicsStep; stepClock -= kPhysicsStep) {
         move.jump = std::exchange(jumping, false);
-        const Vec3 feet = player.position();
         station.tick(scene, player, move, kPhysicsStep);
-        run.update(station, kPhysicsStep);
-        run.environment(station, scene, feet, kPhysicsStep);
 
-        if (run.finished || run.rewardReady()) {
+        if (run.halted) {
             stepClock = 0;
             return run.finished ? StepResult::RunOver : StepResult::Reward;
         }

@@ -120,11 +120,7 @@ if errorlevel 1 exit /b 1
     <ClCompile Include="src\audio\SceneryAudio.cpp" />
     <ClCompile Include="src\audio\Sound.cpp" />
     <ClCompile Include="src\game\Blood.cpp" />
-    <ClCompile Include="src\game\modes\Rewards.cpp" />
-    <ClCompile Include="src\game\modes\FieldMissions.cpp" />
     <ClCompile Include="src\storage\SaveSlots.cpp" />
-    <ClCompile Include="src\game\modes\ArenaRules.cpp" />
-    <ClCompile Include="src\game\modes\Events.cpp" />
     <ClCompile Include="src\game\Atmosphere.cpp" />
     <ClCompile Include="src\game\Challenge.cpp" />
     <ClCompile Include="src\game\Deathmatch.cpp" />

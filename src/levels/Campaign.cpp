@@ -174,29 +174,5 @@ void generateCampaign(unsigned seed, Difficulty skill) {
     spawns = std::move(enemies);
     pickups = std::move(items);
     indexCampaign();
-    setDifficulty(skill);
-}
-
-void setDifficulty(Difficulty skill, const Scene *scene) {
-    constexpr float kSupplyMargin = 1.65f;
-    constexpr float kShellDamage = gunOf(Weapon::Shotgun).damage;
-    constexpr int kMinimumShells = supplies[static_cast<std::size_t>(Ammo::Shells)].box;
     difficulty = skill;
-    for (int stage = 0; stage < kLevels; ++stage) {
-        float health = 0;
-        int boxes = 0;
-        for (const auto i : levelPatrols[stage])
-            health += std::ceil(patrolBreed(spawns[i]).health * enemyHealthScale() / kShellDamage) * kShellDamage;
-        for (std::size_t i = 0; i < pickups.size(); ++i)
-            if (pickups[i].item == Item::Shells && sectors[pickupRooms[i]].level == stage)
-                ++boxes;
-        // A breached pod can reuse an already fallen patrol slot. Budget every possible
-        // release so neither a manual breach nor late backtracking can exhaust the reserve.
-        if (scene && scene->arenaLevel < 0)
-            for (const auto &pod : scene->pods)
-                if (sectors[pod.room].level == stage)
-                    health += std::ceil(specimenProfile(pod.room, pod.mature).health / kShellDamage) * kShellDamage;
-        const float needed = kSupplyMargin * health / (kShellDamage * float(std::max(boxes, 1)));
-        shellBox[stage] = std::max(kMinimumShells, static_cast<int>(std::ceil(needed)));
-    }
 }

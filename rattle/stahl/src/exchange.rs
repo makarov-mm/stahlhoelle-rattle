@@ -3,6 +3,7 @@
 
 use crate::arms::{AMMO, Kit, weapon};
 use crate::blasts::Blast;
+use crate::challenge::{Run, Trial, perk, trial};
 use crate::contest::{self, PARTICIPANTS, Rules, Scenario, Wound, prepare};
 use crate::geometry::{Vec3, vec3};
 use crate::gunfire::Aim;
@@ -11,13 +12,14 @@ use crate::model::{LEVELS, Step};
 use crate::place::Place;
 use crate::play::{Play, drained};
 use crate::rivals::Fighter;
-use crate::session::{Report, Session, Status, Terms};
+use crate::session::{DIFFICULTIES, Orders, Report, Session, Status};
 use crate::walker::{Walker, Wish};
-use crate::wave::Call;
 use crate::wire::{Reader, Writer};
 
 const LONGEST: usize = 30; // Minutes.
 const SKILLS: usize = 3;
+const MOST_WAVES: usize = 1000; // Nobody gets so far.
+const OFFERS: usize = 5;
 
 /// What happens in a game.
 #[derive(Clone, Copy)]
@@ -26,12 +28,12 @@ pub enum Event {
     Tick(f32, Vec3, Option<(Walker, Wish)>),
     /// He pulls the trigger.
     Fire(Aim),
-    /// A wave comes up on a level.
-    Call(usize, Call),
-    /// Something else hurts him, from somewhere.
-    Hurt(f32, Vec3),
-    /// A match begins.
+    /// A challenge begins, or a match.
+    Begin(Trial),
     Start(Rules),
+    /// He uses whatever is in front of him in a challenge, or chooses one of the things that he is offered.
+    Use(Vec3),
+    Choose(usize, Vec3),
     /// Nothing. The game only wants to know everything again.
     Show,
     // The rest is for the checks of the game.
@@ -46,7 +48,7 @@ pub struct Request {
     pub fresh: bool,
     pub whole: bool,
     status: Status,
-    terms: Terms,
+    orders: Orders,
     event: Event,
 }
 
@@ -86,33 +88,10 @@ fn read_status(from: &mut Reader<'_>) -> Step<Status> {
     Ok(it)
 }
 
-fn read_terms(from: &mut Reader<'_>) -> Step<Terms> {
-    let toughness = from.float()?;
-    let vigour = from.float()?;
-    let sight = from.float()?;
-    let pain = from.float()?;
-    let brace_time = from.float()?;
-    let shells = from.below(1000)? as u32;
-    let waves = from.flag()?;
-    let mission = from.flag()?;
-    let no_medkits = from.flag()?;
-    let blackout = from.flag()?;
+fn read_orders(from: &mut Reader<'_>) -> Step<Orders> {
+    let difficulty = from.below(DIFFICULTIES)?;
     let yaw = from.float()?;
-    let skipped = from.float()?;
-    Ok(Terms {
-        toughness,
-        vigour,
-        sight,
-        pain,
-        brace_time,
-        shells,
-        waves,
-        mission,
-        no_medkits,
-        blackout,
-        yaw,
-        skipped,
-    })
+    Ok(Orders { difficulty, yaw, skipped: from.float()? })
 }
 
 pub fn read_walker(from: &mut Reader<'_>) -> Step<Walker> {
@@ -156,14 +135,13 @@ fn read_aim(from: &mut Reader<'_>) -> Step<Aim> {
     Ok(Aim { eye, forward, right, up: from.vector()? })
 }
 
-fn read_call(from: &mut Reader<'_>) -> Step<Event> {
+fn read_trial(from: &mut Reader<'_>) -> Step<Trial> {
+    let kind = from.below(trial::COUNT)?;
+    let seed = from.word()?;
     let level = from.below(LEVELS)?;
-    let player = from.vector()?;
-    let number = from.word()?;
-    if number == 0 {
-        return Err("Number out of range in a request");
-    }
-    Ok(Event::Call(level, Call { player, number, rush: from.flag()? }))
+    let gift = from.below(perk::REPAIR + 2)?;
+    let wave = from.below(MOST_WAVES)? as u32 + 1;
+    Ok(Trial { kind, seed, level, gift, wave, arrival: from.vector()? })
 }
 
 fn read_rules(from: &mut Reader<'_>) -> Step<Rules> {
@@ -201,26 +179,27 @@ fn read_event(from: &mut Reader<'_>) -> Step<Event> {
     Ok(match from.word()? {
         1 => read_tick(from)?,
         2 => Event::Fire(read_aim(from)?),
-        3 => read_call(from)?,
-        4 => {
-            let damage = from.float()?;
-            Event::Hurt(damage, from.vector()?)
+        3 => Event::Begin(read_trial(from)?),
+        4 => Event::Start(read_rules(from)?),
+        5 => Event::Use(from.vector()?),
+        6 => {
+            let index = from.below(OFFERS)?;
+            Event::Choose(index, from.vector()?)
         }
-        5 => Event::Start(read_rules(from)?),
-        6 => Event::Show,
-        7 => Event::Blast(read_blast(from)?),
-        8 => {
+        7 => Event::Show,
+        8 => Event::Blast(read_blast(from)?),
+        9 => {
             let victim = from.below(PARTICIPANTS)?;
             let shooter = read_fighter(from)?;
             let damage = from.float()?;
             Event::Match(contest::Action::Harm(Wound { victim, shooter, damage, from: None }))
         }
-        9 => {
+        10 => {
             let source = from.below(PARTICIPANTS)?;
             let at = from.vector()?;
             Event::Match(contest::Action::Hear(source, at, from.float()?))
         }
-        10 => Event::Match(contest::Action::Arrange(read_scenario(from)?)),
+        11 => Event::Match(contest::Action::Arrange(read_scenario(from)?)),
         _ => return Err("Unknown event in a request"),
     })
 }
@@ -231,8 +210,8 @@ pub fn read(from: &mut Reader<'_>) -> Step<Request> {
     let fresh = from.flag()?;
     let whole = from.flag()?;
     let status = read_status(from)?;
-    let terms = read_terms(from)?;
-    Ok(Request { session, place, fresh, whole, status, terms, event: read_event(from)? })
+    let orders = read_orders(from)?;
+    Ok(Request { session, place, fresh, whole, status, orders, event: read_event(from)? })
 }
 
 // Writing.
@@ -441,12 +420,58 @@ fn write_count(to: &mut Writer, play: &Play<'_>) {
     }
 }
 
-fn write(play: Play<'_>, answer: u32, walker: Option<Walker>, whole: bool) -> Vec<u8> {
+/// How a challenge stands, and what the player should do next.
+fn write_run(to: &mut Writer, play: &Play<'_>, run: &Run, feet: Vec3) {
+    to.word(run.seed);
+    to.count(run.level);
+    to.word(run.floor);
+    to.word(run.wave);
+    to.word(run.kills);
+    to.word(run.cleared);
+    to.word(run.credits);
+    to.word(run.loot);
+    to.word(run.score());
+    to.float(run.seconds as f32);
+    let (won, why) = run.verdict();
+    to.word(why);
+    to.flag(won);
+    to.flag(run.between);
+    to.flag(run.halts());
+    for choice in run.choices {
+        to.count(choice);
+    }
+    to.word(run.curses);
+    to.count(run.done);
+    to.count(run.targets.len());
+    to.float(run.charge);
+    to.flag(run.light);
+    to.flag(run.dark);
+    to.flag(run.lockdown());
+    to.word(run.event);
+    to.float(run.reload);
+    to.flag(play.done.siren);
+    let advice = play.advise(run, feet);
+    to.word(advice.kind);
+    to.vector(advice.goal);
+    to.word(advice.distance);
+    to.word(advice.home);
+}
+
+/// The challenge, seen from where the player is now.
+fn write_challenge(to: &mut Writer, play: &Play<'_>, feet: Vec3) {
+    to.flag(play.now.run.is_some());
+    if let Some(run) = &play.now.run {
+        write_run(to, play, run, feet);
+    }
+}
+
+fn write(play: Play<'_>, answer: u32, walker: Option<Walker>, feet: Vec3, whole: bool) -> Vec<u8> {
     let mut to = Writer::new();
     to.word(answer);
     write_status(&mut to, &play.status);
     write_count(&mut to, &play);
     write_fate(&mut to, &play.done);
+    write_challenge(&mut to, &play, feet);
     write_sights(&mut to, &play.done);
     to.float(drained(play.status.pumping));
     let (now, done) = (play.now, play.done);
@@ -510,6 +535,22 @@ fn sound(now: &Session, event: &Event) -> bool {
     }
 }
 
+/// Lets some time pass, and then the player take a step.
+fn pass(play: &mut Play<'_>, dt: f32, feet: Vec3, walks: Option<(Walker, Wish)>) -> Option<Walker> {
+    play.catch_up();
+    play.tick(feet, dt);
+    if dt > 0.0 {
+        play.judge(feet, dt);
+    }
+    let mut walker = None;
+    if let Some((mut body, wish)) = walks {
+        play.walk(&mut body, wish, dt);
+        walker = Some(body);
+    }
+    play.now.shove = vec3(0.0, 0.0, 0.0);
+    walker
+}
+
 pub fn carry_out(place: &mut Place, now: &mut Session, it: Request) -> Step<Vec<u8>> {
     if !sound(now, &it.event) {
         return Err("Number out of range in a request");
@@ -517,20 +558,20 @@ pub fn carry_out(place: &mut Place, now: &mut Session, it: Request) -> Step<Vec<
     if let Event::Start(rules) = it.event {
         now.arena = Some(prepare(place, &rules));
     }
-    let mut play = Play::new(place, now, it.status, it.terms);
-    let (mut answer, mut walker) = (0, None);
+    let mut play = Play::new(place, now, it.status, it.orders);
+    let (mut answer, mut walker, mut feet) = (0, None, None);
     match it.event {
-        Event::Tick(dt, feet, walks) => {
-            play.tick(feet, dt);
-            if let Some((mut body, wish)) = walks {
-                play.walk(&mut body, wish, dt);
-                walker = Some(body);
-            }
-            play.now.shove = vec3(0.0, 0.0, 0.0);
-        }
+        Event::Tick(dt, from, walks) => walker = pass(&mut play, dt, from, walks),
         Event::Fire(aim) => answer = play.fire(aim) as u32,
-        Event::Call(level, call) => answer = play.call(level, call),
-        Event::Hurt(damage, from) => play.hurt(damage, Some(from)),
+        Event::Begin(trial) => play.begin(trial),
+        Event::Use(at) => {
+            answer = play.operate(at);
+            feet = Some(at);
+        }
+        Event::Choose(index, at) => {
+            answer = play.choose(index, at) as u32;
+            feet = Some(at);
+        }
         Event::Blast(blast) => play.explode(blast),
         Event::Match(contest::Action::Harm(wound)) => play.harm(wound),
         Event::Match(action) => {
@@ -538,5 +579,12 @@ pub fn carry_out(place: &mut Place, now: &mut Session, it: Request) -> Step<Vec<
         }
         Event::Start(_) | Event::Show => {}
     }
-    Ok(write(play, answer, walker, it.whole))
+    if let Some(walker) = &walker {
+        feet = Some(walker.feet);
+    }
+    let feet = match feet {
+        Some(feet) => feet,
+        None => play.feet(),
+    };
+    Ok(write(play, answer, walker, feet, it.whole))
 }

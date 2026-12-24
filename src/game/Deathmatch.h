@@ -34,10 +34,6 @@ class Deathmatch {
     explicit Deathmatch(bool infection) : infection_(infection) {}
     // Takes over how the match stands from the worker.
     void read(rattle::Reader &);
-    // Takes time off the clock that the game has skipped.
-    void skip(double seconds) { skipped_ += static_cast<float>(seconds); }
-    // The time that the worker doesn't know of yet, seconds.
-    [[nodiscard]] float takeSkipped() { return std::exchange(skipped_, 0.f); }
 
     [[nodiscard]] int size() const { return static_cast<int>(fighters_.size()); }
     [[nodiscard]] Vec3 position(int id) const { return fighters_[id].feet; }
@@ -65,6 +61,6 @@ class Deathmatch {
     [[nodiscard]] std::vector<int> standings() const;
 
     bool infection_;
-    float remaining_{}, transformation_{}, skipped_{};
+    float remaining_{}, transformation_{};
     std::vector<Fighter> fighters_;
 };

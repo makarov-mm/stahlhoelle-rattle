@@ -1,12 +1,18 @@
 #pragma once
+// The game modes. The Rattle worker plays the challenges by their rules: challenge.rs, missions.rs and hazards.rs in
+// rattle/stahl/src. This side knows how a run stands, and puts that into words.
+
 #include "core/Vec3.h"
+
 #include <array>
 #include <string>
 #include <vector>
 
 class Station;
-struct Scene;
-struct Loadout;
+
+namespace rattle {
+class Reader;
+}
 
 enum class GameType {
     Survival,
@@ -58,66 +64,69 @@ inline constexpr std::array kModifiers {
     "ARMOUR REGEN"
 };
 
-enum class Perk {
-    Leech,
-    Reload,
-    Repair,
-    Armour,
-    Supply,
-    Ward,
-    Vampire,
-    Salvage,
-    Pact,
-    Overdrive,
-    Count
-};
-
-struct Challenge {
+// What the player has chosen in the menu.
+struct Trial {
     GameType type = GameType::Campaign;
-    unsigned seed{}, floor = 1, wave = 1, kills{}, cleared{}, credits{}, loot{};
-    int stage{};
-    double seconds{};
-    float charge = 100.f;
-    bool light = true, finished{}, victory{}, between{};
-    std::array<Perk, 3> choices{};
-    std::vector<Vec3> targets;
-    unsigned relay{};
-    std::string outcome;
+    unsigned seed{};
+    int stage{}; // the level
+
     [[nodiscard]] bool active() const { return type != GameType::Campaign; }
     [[nodiscard]] bool arena() const { return type == GameType::Deathmatch || type == GameType::Infection; }
     [[nodiscard]] bool waves() const { return type == GameType::Survival || type == GameType::BossRush; }
-    static constexpr float extractionLimit = 720.f;
-    [[nodiscard]] bool lockdown() const { return type == GameType::Extraction && seconds >= extractionLimit - 60; }
     [[nodiscard]] bool field() const { return type == GameType::Extraction || type == GameType::Blackout; }
+};
+
+// How that stands. An expedition goes on to other levels and seeds.
+struct Challenge : Trial {
+    unsigned floor = 1, wave = 1, kills{}, cleared{}, credits{}, loot{}, score{};
+    float seconds{};
+    bool light = true, dark{}; // whether the player's lamp is on, and whether he needs it
+    bool finished{}, victory{};
+    bool between{};   // the next wave or floor hasn't begun
+    bool halted{};    // the run is over, or the player has to choose something
+    bool lockdown{};  // the last minute of an extraction
+    bool siren{};     // it has gone off since the caller last cleared this
+    float reload = 1; // what the rules multiply the time to reload with
+    Vec3 goal{};      // where the player should go next
+    std::string outcome;
+
+    Challenge() = default;
+    explicit Challenge(const Trial &chosen) : Trial(chosen) {}
+
+    [[nodiscard]] bool shopOpen() const { return type == GameType::Survival && between; }
+
     [[nodiscard]] static unsigned today();
     [[nodiscard]] static int dailyLevel(unsigned day);
     [[nodiscard]] static std::string dailyRule(unsigned day);
-    bool shopping{}, siren{};
-    Vec3 kiosk{};
-    bool openShop(const Scene &, Vec3);
-    void environment(Station &, Scene &, Vec3, float);
-    bool rewardReady() const { return between && (type != GameType::Survival || shopping); }
-    void begin(Station &, Scene &, Modifier);
-    void nextFloor(Station &);
-    void update(Station &, float dt);
-    void catchUp(Station &, double skipped);
-    bool interact(const Scene &, Vec3 feet);
-    void end(bool won, std::string reason);
-    [[nodiscard]] Vec3 target(Vec3 feet) const;
-    [[nodiscard]] std::string hint(const Scene &, Vec3 feet) const;
+
+    // Takes over how the run stands from the worker.
+    void read(rattle::Reader &);
+    void giveUp();
+    // What the player should do in a mission or on his way to the shop.
+    [[nodiscard]] std::string hint() const;
     [[nodiscard]] std::string status(const Station &) const;
     [[nodiscard]] std::vector<std::string> offers() const;
-    bool choose(int index, Station &, Scene &, Vec3 feet);
-    [[nodiscard]] unsigned score() const;
     [[nodiscard]] std::vector<std::string> results() const;
 
-private:
-    void beginField(Station &);
-    static void supply(Loadout &);
-    void offerPerks();
-    unsigned previousKills_{}, leech_{}, repair_{}, haste_{};
-    float bonusTime_{}, hazardClock_{}, nextSiren_{};
-    unsigned curses_{}, salvage_{}, event_{}, lastWave_{};
-    Vec3 strike_{};
-    void waveEvent(Station &);
+  private:
+    // The numbers of missions.rs.
+    enum class Advice {
+        Nothing,
+        OpenShop,
+        ToShop,
+        Move,
+        Evacuate,
+        Return,
+        Relay,
+        ToRelay,
+        Sample,
+        ToSample,
+        Lockdown,
+        Count
+    };
+    std::array<unsigned, 3> choices_{}; // the perks after a floor
+    unsigned curses_{}, relays_{}, targets_{}, event_{};
+    float charge_ = 100; // percent
+    Advice advice_{};
+    unsigned distance_{}, home_{}; // metres to the goal and to the way out
 };

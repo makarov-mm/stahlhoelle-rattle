@@ -4,6 +4,7 @@
 // the player does, and shows what comes of that.
 
 #include "core/Camera.h"
+#include "game/Challenge.h"
 #include "game/Combat.h"
 #include "game/Deathmatch.h"
 #include "game/Effects.h"
@@ -26,18 +27,26 @@ class Station {
     std::array<float, doorCount> lift{}; // how far each door has risen
     SectorSet visited = 1;               // one bit per sector
     Loadout loadout;
-    // Transient challenge rules never enter campaign snapshots.
-    bool waves{}, fieldMission{}, noMedkits{}, blackout{};
-    float reloadFactor = 1.f;
     unsigned kills{};
-    void setEnemyHealth(float factor) { enemyHealth_ = factor; }
-    void setVisibility(float factor) { visibility_ = factor; }
-    // Returns the size of the wave.
-    unsigned startWave(Scene &, Vec3 player, int stage, unsigned number, bool rush);
+    [[nodiscard]] float bossHealth() const { return bossHealth_; }
+
+    // ---- Game modes. Neither of them enters a saved game ----
+    Challenge run;
+    std::optional<Deathmatch> match;
+    // Begins a challenge. Only the checks begin with a later wave.
+    void startRun(Scene &, const Trial &chosen, Modifier, unsigned wave = 1);
     // Everybody appears in the first tick after this.
     void startMatch(Scene &, int level, unsigned seed, bool infection = false, ArenaRules rules = {});
-    [[nodiscard]] float bossHealth() const { return bossHealth_; }
-    std::optional<Deathmatch> match;
+    // Lets a player at `feet` use whatever is in front of him in a challenge.
+    enum class Used : unsigned { Nothing, Shop, Mission };
+    Used use(Scene &, Vec3 feet);
+    // Takes one of the offers of a challenge; true if the player gets it.
+    bool choose(Scene &, int index, Vec3 feet);
+    // Seconds that the game skips. They still count for deadlines.
+    void skip(double seconds) { skipped_ += static_cast<float>(seconds); }
+    // The next campaign of an expedition: everything begins again but the run, the weapons and the ward.
+    void renew();
+
     std::vector<std::pair<Weapon, Vec3>> botReports;
     std::vector<std::pair<StepSurface, Vec3>> botSteps;
     [[nodiscard]] float soundTransmission(const Scene &, Vec3 source, Vec3 listener) const;
@@ -84,8 +93,6 @@ class Station {
     void tick(Scene &scene, Player &player, const Movement &input, float dt);
     // Tells a scene that has been built anew where everything is.
     void show(Scene &scene);
-    // Something that is no part of the station hurts the player.
-    void hurt(Scene &scene, float damage, Vec3 from);
     // Pulls the trigger; true if a shot went off.
     bool fire(Scene &scene, const CameraView &view);
     // Changes to `weapon` if the player has it and rounds for it; true if the held weapon changed.
@@ -104,9 +111,8 @@ class Station {
 
   private:
     friend class Checkpoint;
-    friend struct Challenge;
     friend struct StationCheck;
-    enum class Event : unsigned { Tick = 1, Fire, Call, Hurt, Start, Show, Blast, Harm, Hear, Arrange };
+    enum class Event : unsigned { Tick = 1, Fire, Begin, Start, Use, Choose, Show, Blast, Harm, Hear, Arrange };
     struct Flash {
         Vec3 at, rgb;
         float life{}, span = 1; // seconds left; seconds it lasts
@@ -120,7 +126,7 @@ class Station {
               openPods_, placed_, feet_);
     }
     // The beginning of a request about this game.
-    [[nodiscard]] rattle::Writer about(Scene &, Event, Vec3 player);
+    [[nodiscard]] rattle::Writer about(Scene &, Event);
     // Sends a request and takes over what has come of it. The player may take a step of `dt` seconds with it.
     // Returns the worker's answer.
     unsigned consult(Scene &, const rattle::Writer &request, Player * = nullptr, float dt = 0);
@@ -139,6 +145,8 @@ class Station {
     void updateRig(Scene &, Vec3 feet, Vec3 velocity, float dt);
 
     std::unique_ptr<rattle::Ticket> game_; // in the worker, after the first request
+    bool renewed_{};                       // whether another campaign has begun since the last request
+    float skipped_{};                      // seconds that the worker doesn't know of yet
     struct Tally {
         unsigned all, fallen, standing, guards, fallenAnywhere;
     };
@@ -146,10 +154,10 @@ class Station {
     bool portalReady_{};
     std::optional<std::size_t> boss_;
     float bossHealth_{};
-    float enemyHealth_ = 1, visibility_ = 1;
 
     Effects effects_;
     std::array<Flash, 6> flashes_{};
+    std::vector<std::pair<Vec3, Vec3>> glows_; // places and colours of the lights that last for a single tick
     Vec3 feet_{}, beamFrom_{}, beamEnd_{};
     unsigned brokenLights_{};
     std::uint64_t openPods_{};

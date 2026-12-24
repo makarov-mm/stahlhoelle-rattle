@@ -360,10 +360,10 @@ fn read_machines(from: &mut Reader<'_>, now: &mut Session) -> Step<()> {
     Ok(())
 }
 
-/// Everything about a game that the other side doesn't know. A match can't be saved.
+/// Everything about a game that the other side doesn't know. Neither a match nor a challenge can be saved.
 pub fn write(now: &Session, place: &Place) -> Step<Vec<u8>> {
-    if now.arena.is_some() {
-        return Err("A match can't be saved");
+    if now.arena.is_some() || now.run.is_some() {
+        return Err("Only a campaign can be saved");
     }
     let mut to = Writer::new();
     for size in sizes(place) {

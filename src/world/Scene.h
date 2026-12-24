@@ -137,7 +137,7 @@ inline constexpr unsigned kBolts = 8, kMarks = 24, kRockets = 6, kPuffs = gpu::k
 // Puff placements encode cooling in the frame number, independently of mesh animation.
 inline constexpr unsigned kPuffAges = 256;
 
-// Render-only objects have no save-slot IDs. Their poses are rebuilt from mode rules.
+// What a challenge puts on a level. No saved game has any of it.
 enum class Exhibit : unsigned { Shop, Generator, Container, Ring, Column, Spark, Debris, Count };
 struct Scene {
     struct ServiceRig {

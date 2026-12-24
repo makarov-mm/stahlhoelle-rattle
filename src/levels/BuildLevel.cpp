@@ -45,8 +45,6 @@ Scene assemble(const std::filesystem::path &assets, const std::function<void(flo
     } else {
         scene.props = plan.props;
         plan.populate();
-        if (arenaLevel < 0)
-            setDifficulty(difficulty, &scene);
     }
     addWallPanels(scene, assets, plan.pictures, cache);
     addSceneryModels(scene, assets, !smoothCharacters, cache);

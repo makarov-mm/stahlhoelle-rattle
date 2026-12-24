@@ -22,22 +22,21 @@ mod part {
     pub const LABEL: u32 = 12;
     pub const PLAQUE: u32 = 13;
     pub const MODEL: u32 = 14;
-    pub const SPECIMEN: u32 = 15;
-    pub const LIGHT: u32 = 16;
+    pub const LIGHT: u32 = 15;
     // Things that the game keeps a record of. Of a door, a lift, a casting bed and a pump hall, the
     // next obstacle is the part that moves.
-    pub const DECORATION: u32 = 17;
-    pub const EMITTER: u32 = 18;
-    pub const HEARTH: u32 = 19;
-    pub const POOL: u32 = 20;
-    pub const LIFT: u32 = 21;
-    pub const ROTOR: u32 = 22;
-    pub const POD: u32 = 23;
-    pub const TERMINAL: u32 = 24;
-    pub const RIG: u32 = 25;
-    pub const DOOR: u32 = 26;
-    pub const CASTING: u32 = 27;
-    pub const PUMP: u32 = 28;
+    pub const DECORATION: u32 = 16;
+    pub const EMITTER: u32 = 17;
+    pub const HEARTH: u32 = 18;
+    pub const POOL: u32 = 19;
+    pub const LIFT: u32 = 20;
+    pub const ROTOR: u32 = 21;
+    pub const POD: u32 = 22;
+    pub const TERMINAL: u32 = 23;
+    pub const RIG: u32 = 24;
+    pub const DOOR: u32 = 25;
+    pub const CASTING: u32 = 26;
+    pub const PUMP: u32 = 27;
 }
 
 /// The numbers of the game's `Finish`.
@@ -705,14 +704,6 @@ impl Canvas {
         let (centre, forward) = (frame.origin, frame.n);
         self.pods.push(Incubator { room, centre, forward, landing, mature, behind_wall });
         self.owner = self.pods.len() as u32;
-    }
-
-    /// The mutant in the incubator. The game knows which kind breaks out.
-    pub fn specimen(&mut self, frame: &Frame) {
-        if self.visible {
-            self.words.push(part::SPECIMEN);
-            self.frame(frame);
-        }
     }
 
     pub fn end_pod(&mut self) {

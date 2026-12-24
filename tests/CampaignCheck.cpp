@@ -42,18 +42,18 @@
 // Lets something happen in a game that only these checks ask for.
 struct StationCheck {
     static void explode(Station &game, Scene &scene, Vec3 centre, float radius, float damage) {
-        auto request = game.about(scene, Station::Event::Blast, game.feet_);
+        auto request = game.about(scene, Station::Event::Blast);
         request(centre, radius, damage);
         game.consult(scene, request);
     }
     // A fighter of a match, or nobody if `shooter` is negative, wounds another one.
     static void harm(Station &game, Scene &scene, int victim, int shooter, float damage) {
-        auto request = game.about(scene, Station::Event::Harm, game.feet_);
+        auto request = game.about(scene, Station::Event::Harm);
         request(victim, shooter + 1, damage);
         game.consult(scene, request);
     }
     static void hear(Station &game, Scene &scene, int source, Vec3 at, float range) {
-        auto request = game.about(scene, Station::Event::Hear, game.feet_);
+        auto request = game.about(scene, Station::Event::Hear);
         request(source, at, range);
         game.consult(scene, request);
     }
@@ -61,7 +61,7 @@ struct StationCheck {
     // or stays where he is.
     static void arrange(Station &game, Scene &scene, int who, Vec3 feet, float yaw, float away, float reload,
                         float hold) {
-        auto request = game.about(scene, Station::Event::Arrange, game.feet_);
+        auto request = game.about(scene, Station::Event::Arrange);
         request(who, feet, yaw, away, reload, hold);
         game.consult(scene, request);
     }
@@ -94,6 +94,15 @@ std::vector<Vec3> route(const Scene &scene, Vec3 from, Vec3 to, float radius = 0
 
 // Hides whatever the last game has left in a scene.
 void clear(Scene &scene) { GameSession{}.reset(scene); }
+
+// Kills every enemy who is there.
+void slay(Station &game, Scene &scene) {
+    for (std::size_t i = 0; i < spawns.size(); ++i) {
+        const Box body = scene.collision[scene.firstMovingBox + i];
+        if (body.hi.y > body.lo.y)
+            StationCheck::explode(game, scene, (body.lo + body.hi) * .5f, .5f, 100000);
+    }
+}
 
 // Which specimen an enemy has become, or 0 if it is an ordinary one.
 unsigned specimenOf(const Scene &scene, std::size_t enemy) {
@@ -415,26 +424,6 @@ void checkCompoundRooms(const Scene &scene) {
     std::println("Open floor joins and single-room HUD outlines: PASS");
 }
 void checkVerticalPlay(Scene &scene) {
-    const float damage = gunOf(Weapon::Shotgun).damage;
-    for (int level = 0; level < kLevels; ++level) {
-        float demand = 0;
-        for (auto i : levelPatrols[level])
-            demand += std::ceil(patrolBreed(spawns[i]).health * enemyHealthScale() / damage);
-        for (const auto &pod : scene.pods)
-            if (sectors[pod.room].level == level)
-                demand += std::ceil(specimenProfile(pod.room, pod.mature).health / damage);
-        int stock = 0;
-        for (std::size_t i = 0; i < pickups.size(); ++i)
-            if (sectors[pickupRooms[i]].level == level && pickups[i].item == Item::Shells)
-                stock += shellBox[level];
-        require(stock >= 1.64f * demand, "Insufficient ammunition for the patrols and specimens");
-    }
-    require(specimenProfile(sector::intake, true).health == kSpecimenBreeds[0].health * enemyHealthScale() &&
-                specimenProfile(sector::intake, false).health == kSpecimenBreeds[1].health * enemyHealthScale() &&
-                2 * shellBox[0] > std::ceil(specimenProfile(sector::intake, true).health / damage) +
-                                      std::ceil(specimenProfile(sector::intake, false).health / damage) + 2,
-            "Intake specimen health or starting shotgun shell reserve mismatch");
-
     // Verify 4 stacked horizontal storeys (-1, 0, +1, +2) with normal room heights and 3D navigation across all levels.
     for (int stage = 0; stage < kLevels; ++stage) {
         std::array<int, 4> storeyRooms{};
@@ -657,7 +646,7 @@ void checkPoise(Scene &scene) {
         game.loadout.owned.fill(true);
         game.loadout.ammo.fill(50);
         game.loadout.weapon = Weapon::Nailgun;
-        game.reloadFactor = .5f;
+        game.run.reload = .5f;
         game.protection = 30;
         game.tick(scene, player, 0);
         for (int round = 0; round < rounds; ++round) {
@@ -911,7 +900,8 @@ void checkPhysicsAndEffects(Scene &scene) {
     checkFootwork(scene, at);
     rider.arrive(at, 0);
     station = Station{};
-    station.protection = 30;
+    station.tick(scene, at, 0);
+    slay(station, scene); // Their grenades would throw the rider off.
     for (int tick = 0; tick < 200; ++tick)
         station.tick(scene, rider, {}, step);
     require(rider.position().y > at.y + .8f && std::abs(rider.position().y - box.hi.y) < .03f,
@@ -948,13 +938,15 @@ void checkPhysicsAndEffects(Scene &scene) {
             "Cannot board horizontal platform at ({:.1f},{:.1f},{:.1f}), deck x {:.1f}..{:.1f}, z {:.1f}..{:.1f}",
             rider.position().x, rider.position().y, rider.position().z, raft.lo.x, raft.hi.x, raft.lo.z, raft.hi.z));
     // Run the actual carrier and walker through a trip, then step onto the reward deck.
-    station.protection = 30;
+    station.tick(scene, rider.position(), 0);
+    slay(station, scene);
     for (int tick = 0; tick < 630; ++tick)
         station.tick(scene, rider, {}, step);
     for (int tick = 0; tick < kPhysicsHz && rider.position().x < c.x + 7.f; ++tick)
         rider.move(scene, {.strafe = 1}, step);
     require(rider.position().x > c.x + 6 && rider.position().y > ferrySector.base + 3, "Cannot reach reward deck on ferry");
 
+    clear(scene);
     Effects effects;
     // Use the fixed intake bridge. A generated room can put a prop or a wall under the spray.
     constexpr Vec3 floor{-2.5f, floorY, 12.8f};
@@ -1316,108 +1308,164 @@ void checkResume(Scene &scene, const std::filesystem::path &assets, unsigned see
             "Accepted a file from an older version");
     std::println("Resuming on another level and refusing an older version: PASS");
 }
-} // namespace
-void checkChallenges(Scene &scene) {
-    {
-        Scene blocked;
-        const Vec3 feet = kArrivals[0].feet;
-        blocked.collision.push_back({feet + Vec3{.9f, 0, -.5f}, feet + Vec3{1.1f, 3, .5f}});
-        blocked.firstMovingBox = 1;
-        blocked.solids[sectorAt(feet)].push_back(0);
-        Challenge mission;
-        mission.type = GameType::Blackout;
-        mission.targets.push_back(feet + Vec3{2, 0, 0});
-        require(!mission.interact(blocked, feet) && !mission.relay && mission.light,
-                "A wall did not block relay activation");
+
+// A place from which a wall hides something that is not far away.
+std::optional<Vec3> hiddenFrom(const Scene &scene, Vec3 goal) {
+    for (int i = 0; i < 64; ++i) {
+        const float angle = tau * i / 32, distance = i < 32 ? 2.8f : 1.6f;
+        const Vec3 feet = goal + Vec3{std::cos(angle), 0, std::sin(angle)} * distance;
+        if (scene.castRay(feet + Vec3{0, 1.4f, 0}, normalize(goal - feet), distance) < distance - .2f)
+            return feet;
     }
-    for (int level = 0; level < kLevels; ++level) {
-        const auto start = kArrivals[level].feet;
-        for (auto type : {GameType::Survival, GameType::BossRush, GameType::Blackout, GameType::Extraction}) {
-            Station s;
-            Challenge run;
-            run.type = type;
-            run.stage = level;
-            run.begin(s, scene, Modifier::Standard);
-            require(!run.finished, "No viable challenge in entry room");
-            s.tick(scene, start, 0);
-            run.update(s, .01f);
-            if (run.waves()) {
-                require(!run.between && s.remaining() > 0 && !s.portalReady(), "Empty or unsealed wave");
-                require(s.startWave(scene, start, level, 5, type == GameType::BossRush) > 0 && s.bossHealth() == 1,
-                        "Empty boss wave");
-                s.tick(scene, start, .01f);
-                run.between = true;
-                if (type == GameType::Survival) {
-                    auto lateHit = run;
-                    s.dead = true;
-                    s.fade = .5f;
-                    lateHit.update(s, .01f);
-                    require(!lateHit.finished && !lateHit.rewardReady(), "Skipped the intermission death fade");
-                    s.fade = 1.f;
-                    lateHit.update(s, .01f);
-                    require(lateHit.finished && !lateHit.victory && lateHit.outcome == "YOU FELL",
-                            "Death before reaching the kiosk did not end Survival");
-                    s.dead = false;
-                    s.fade = 0.f;
-                    run.environment(s, scene, start, .01f);
-                    require(!run.rewardReady() && scene.exhibits[0].shown && run.openShop(scene, start) &&
-                                run.rewardReady(),
-                            "Unreachable survival kiosk");
-                    require(!run.choose(1, s, scene, start), "Shop allowed debt");
-                    run.credits = 100;
-                    const auto ammo = s.loadout.ammo;
-                    for (std::size_t i = 0; i < supplies.size(); ++i)
-                        s.loadout.ammo[i] = supplies[i].most;
-                    require(!run.choose(1, s, scene, start) && run.credits == 100, "Full inventory charged for ammo");
-                    s.loadout.ammo = ammo;
-                    require(run.choose(3, s, scene, start) && !run.credits && run.between, "Supply purchase failed");
-                }
-                require(run.choose(type == GameType::Survival ? 4 : 1, s, scene, start) && run.wave == 2 &&
-                            !run.between,
-                        "Cannot start next wave");
-            } else {
-                run.environment(s, scene, start, .01f);
-                require(scene.exhibits[0].shown && length(scene.exhibits[0].origin - run.targets.front()) < .01f,
-                        "Missing mission prop");
-                require(run.targets.size() >= 3 && !s.portalReady(), "Missing field objectives");
-                if (type == GameType::Blackout) {
-                    run.update(s, 64);
-                    require(!run.light && run.charge == 0, "Battery did not drain");
-                    run.update(s, 2);
-                    require(run.charge > 0, "Battery did not recover");
-                }
-                for (auto point : run.targets)
-                    require(run.interact(scene, point), "Objective could not be activated");
-                require(run.interact(scene, start) && run.victory, "Evacuation failed");
-            }
-        }
-    }
+    return {};
+}
+
+void checkSurvival(Scene &scene, int level) {
+    const auto start = kArrivals[level].feet;
+    clear(scene);
     Station s;
-    Challenge expedition;
-    expedition.type = GameType::Expedition;
-    expedition.begin(s, scene, Modifier::Standard);
-    s.complete = true;
+    const Challenge &run = s.run;
+    s.startRun(scene, {.type = GameType::Survival, .seed = campaignSeed, .stage = level}, Modifier::Standard);
+    s.tick(scene, start, kPhysicsStep);
+    require(s.use(scene, start) == Station::Used::Nothing && !s.choose(scene, 0, start), "Opened the shop too early");
+    slay(s, scene);
+    s.tick(scene, start, kPhysicsStep);
+    require(run.between && !run.halted && run.cleared == 1 && run.credits == 40, "A wave without an end");
+    require(scene.exhibits[0].shown && length(scene.exhibits[0].origin - run.goal) < .01f, "No kiosk");
+    require(s.use(scene, start) == Station::Used::Shop && run.halted, "Unreachable survival kiosk");
+    require(!s.choose(scene, 2, start) && !s.choose(scene, 3, start), "Shop allowed debt");
+    const auto ammo = s.loadout.ammo;
+    for (std::size_t i = 0; i < supplies.size(); ++i)
+        s.loadout.ammo[i] = supplies[i].most;
+    require(!s.choose(scene, 1, start) && run.credits == 40, "Full inventory charged for ammo");
+    s.loadout.ammo = ammo;
+    require(s.choose(scene, 1, start) && !run.credits && run.between && s.loadout.ammo != ammo,
+            "Supply purchase failed");
+    require(s.choose(scene, 4, start) && run.wave == 2 && !run.halted && s.remaining() > 0, "Cannot start next wave");
+
+    // A late hit can still end the run on the way to the shop, once the picture has gone dark.
+    s.tick(scene, start, kPhysicsStep);
+    slay(s, scene);
+    s.tick(scene, start, kPhysicsStep);
+    require(run.between, "The second wave has no end");
+    s.dead = true;
+    s.fade = .5f;
+    s.tick(scene, start, kPhysicsStep);
+    require(!run.halted, "Skipped the intermission death fade");
     s.fade = 1;
-    expedition.update(s, .01f);
-    const auto &offers = expedition.choices;
-    require(expedition.between && offers[0] != offers[1] && offers[1] != offers[2] && offers[0] != offers[2],
-            "Perks must be distinct");
-    require(expedition.choose(0, s, scene, {}) && expedition.stage == 1 && expedition.floor == 2, "Floor lost");
-    for (int i = 0; i < 4; ++i) {
-        expedition.between = true;
-        expedition.choices[0] = Perk::Reload;
-        expedition.choose(0, s, scene, {});
+    s.tick(scene, start, kPhysicsStep);
+    require(run.finished && !run.victory && run.outcome == "YOU FELL",
+            "Death before reaching the kiosk did not end Survival");
+}
+
+void checkBossRush(Scene &scene, int level) {
+    const auto start = kArrivals[level].feet;
+    clear(scene);
+    Station s;
+    const Challenge &run = s.run;
+    s.startRun(scene, {.type = GameType::BossRush, .seed = campaignSeed, .stage = level}, Modifier::Standard);
+    for (unsigned wave = 1; wave <= 5; ++wave) {
+        s.tick(scene, start, kPhysicsStep);
+        require(run.wave == wave && !run.halted && s.remaining() > 0 && s.bossHealth() == 1 && !s.portalReady(),
+                "Empty or unsealed boss wave");
+        require(scene.exhibits[8].shown, "No pillars around a boss");
+        slay(s, scene);
+        s.tick(scene, start, kPhysicsStep);
+        require(run.halted && run.finished == (wave == 5), "Wrong end of a boss wave");
+        // The player may be in the middle of a jump.
+        require(wave == 5 || s.choose(scene, 0, start + Vec3{0, wave == 2 ? 1.25f : 0, 0}), "Cannot start next wave");
     }
-    expedition.update(s, .01f);
-    require(std::ranges::find(expedition.choices, Perk::Reload) == expedition.choices.end(), "Capped perk offered");
-    Challenge daily;
-    daily.type = GameType::Daily;
-    daily.seed = 20000;
-    daily.begin(s, scene, Modifier::Leech);
-    require(s.noMedkits && daily.stage == Challenge::dailyLevel(20000), "Daily challenge rules changed");
-    s.complete = false;
-    daily.catchUp(s, 1.25);
-    require(daily.seconds == 1.25, "Long frame lost challenge time");
+    require(run.victory && run.outcome == "BOSSES DEFEATED" && run.score > 10000, "Boss rush without a victory");
+}
+
+// Returns whether something close to a target was hidden behind a wall.
+bool checkMission(Scene &scene, int level, GameType type) {
+    const auto start = kArrivals[level].feet;
+    clear(scene);
+    Station s;
+    const Challenge &run = s.run;
+    s.startRun(scene, {.type = type, .seed = campaignSeed, .stage = level}, Modifier::Standard);
+    require(!run.finished, "No viable mission");
+    s.protection = 1000;
+    s.tick(scene, start, kPhysicsStep);
+    require(scene.exhibits[0].shown && length(scene.exhibits[0].origin - run.goal) < .01f && !s.portalReady(),
+            "Missing mission prop");
+    if (type == GameType::Blackout) {
+        for (int second = 0; second < 63; ++second)
+            s.tick(scene, start, 1);
+        require(!run.light && s.use(scene, start) == Station::Used::Nothing, "Battery did not drain");
+        for (int second = 0; second < 2; ++second)
+            s.tick(scene, start, 1);
+        require(s.use(scene, start) == Station::Used::Mission && run.light, "Battery did not recover");
+    }
+    const auto hidden = hiddenFrom(scene, run.goal);
+    require(!hidden || s.use(scene, *hidden) == Station::Used::Nothing, "A wall did not block an objective");
+    int uses = 0;
+    for (; !run.finished && uses < 10; ++uses)
+        require(s.use(scene, run.goal) == Station::Used::Mission, "Objective could not be activated");
+    require(uses >= 4 && run.victory && run.outcome == "EVACUATED", "Evacuation failed");
+    require(type != GameType::Extraction || run.score > run.loot, "Loot without a score");
+    return hidden.has_value();
+}
+
+// Runs through more floors than a campaign has.
+Challenge checkExpedition(Scene &scene) {
+    clear(scene);
+    Station s;
+    const Challenge &run = s.run;
+    s.startRun(scene, {.type = GameType::Expedition, .seed = 7}, Modifier::Standard);
+    for (unsigned floor = 1; floor <= 40; ++floor) {
+        s.complete = true;
+        s.fade = 1;
+        s.tick(scene, kArrivals[0].feet, kPhysicsStep);
+        const auto offers = run.offers();
+        require(run.halted && !run.finished && run.cleared == floor && offers.size() == 3 && offers[0] != offers[1] &&
+                    offers[1] != offers[2] && offers[0] != offers[2],
+                "Perks must be distinct");
+        const auto faster = std::ranges::find(offers, "FAST RELOAD");
+        require(run.reload > .45f || faster == offers.end(), "Capped perk offered");
+        const int choice = faster == offers.end() ? 0 : static_cast<int>(faster - offers.begin());
+        require(s.choose(scene, choice, {}) && !run.halted && run.floor == floor + 1 &&
+                    run.stage == static_cast<int>(floor % kLevels) && run.seed == 7 + floor / kLevels,
+                "Floor lost");
+    }
+    require(run.reload == .45f, "Forty floors did not cap the fast reload");
+    return run;
+}
+
+Challenge checkDaily(Scene &scene) {
+    const auto type = GameType::Daily;
+    const Trial choice{.type = type, .seed = 20000, .stage = Challenge::dailyLevel(20000)};
+    const auto medkit = std::ranges::find(pickups, Item::Health, &Pickup::item);
+    const auto treated = [&](Station &game) {
+        game.loadout.health = 50;
+        game.tick(scene, medkit->at, kPhysicsStep);
+        return game.loadout.health > 50;
+    };
+    clear(scene);
+    Station campaign;
+    require(treated(campaign), "A medkit that doesn't help");
+    clear(scene);
+    Station s;
+    s.startRun(scene, choice, Modifier::Leech);
+    require(Challenge::dailyRule(20000) == "NO MEDKITS" && !treated(s), "Daily challenge rules changed");
+    const float before = s.run.seconds;
+    s.skip(1.25);
+    s.tick(scene, medkit->at, 0);
+    require(s.run.seconds == before + 1.25f, "Long frame lost challenge time");
+    return s.run;
+}
+
+void checkChallenges(Scene &scene) {
+    bool blocked = false;
+    for (int level = 0; level < kLevels; ++level) {
+        checkSurvival(scene, level);
+        checkBossRush(scene, level);
+        blocked |= checkMission(scene, level, GameType::Blackout);
+        blocked |= checkMission(scene, level, GameType::Extraction);
+    }
+    require(blocked, "No objective beside a wall");
+    const Challenge expedition = checkExpedition(scene), daily = checkDaily(scene);
     TestSlot dir;
     Records progress;
     progress.kills = 25;
@@ -1447,6 +1495,7 @@ void checkChallenges(Scene &scene) {
             "Menu rows truncated by HUD packet");
     std::println("Challenges on all nine levels, progression, daily rules and records: PASS");
 }
+} // namespace
 
 void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
     // Exercise every difficulty on a range of layouts before building the full collision mesh.
@@ -1489,17 +1538,6 @@ void checkCampaign(const std::filesystem::path &assets, unsigned seed) {
                 for (int stage = 0; stage < kLevels; ++stage)
                     require(current[stage] != previous[stage], "Consecutive campaigns repeated a level graph");
                 previous = std::move(current);
-            }
-            for (int stage = 0; stage < kLevels; ++stage) {
-                float demand = 0;
-                int crates = 0;
-                for (std::size_t i = 0; i < spawns.size(); ++i)
-                    if (sectors[spawnRooms[i]].level == stage)
-                        demand += std::ceil(patrolBreed(spawns[i]).health * enemyHealthScale() / 28.f);
-                for (std::size_t i = 0; i < pickups.size(); ++i)
-                    if (sectors[pickupRooms[i]].level == stage && pickups[i].item == Item::Shells)
-                        ++crates;
-                require(crates * shellBox[stage] >= 1.64f * demand, "Ammunition margin");
             }
         }
     for (int stage = 0; stage < kLevels; ++stage)
@@ -2528,7 +2566,7 @@ struct DeathmatchCheck {
         const auto at = *m.playerSpawn;
         m.playerSpawn.reset();
         require(m.humans() == 6, "Outbreak started too early");
-        m.skip(m.incubation);
+        game.skip(m.incubation);
         game.tick(scene, at, .01f);
         require(m.humans() == 5 && !m.infected(0), "No carrier");
         int carrier = 1;

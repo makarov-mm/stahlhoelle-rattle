@@ -143,15 +143,18 @@ impl Walker {
         self.rise_and_fall(&near, wish.jump, stepped, dt);
     }
 
-    /// Goes with the lift that he stands on.
+    /// Goes with the lift that he stands on. One that comes up below him while he is in the air catches him.
     fn ride(&mut self, place: &Place) {
         for i in 0..place.lifts.len() {
             let (platform, ride) = (place.obstacles[place.lifts[i].obstacle], place.rides[i]);
-            if self.grounded
-                && over(self.feet, &platform)
-                && magnitude(self.feet.y - (platform.hi.y - ride.rise)) < 0.018
-            {
+            if !over(self.feet, &platform) {
+                continue;
+            }
+            let before = platform.hi.y - ride.rise;
+            if self.grounded && magnitude(self.feet.y - before) < 0.018 {
                 self.feet = self.feet.plus(ride.drift, ride.rise, 0.0);
+            } else if self.feet.y >= before - TOLERANCE && self.feet.y < platform.hi.y {
+                self.feet.y = platform.hi.y;
             }
         }
     }

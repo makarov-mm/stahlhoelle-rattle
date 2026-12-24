@@ -13,7 +13,7 @@ namespace rattle {
     using Bytes = std::vector<std::uint8_t>;
     using Exchange = std::function<Bytes(std::span<const std::uint8_t> request)>;
 
-    inline constexpr std::uint32_t kProtocol = 13; // Raise this with PROTOCOL in rattle/stahl/src/wire.rs.
+    inline constexpr std::uint32_t kProtocol = 14; // Raise this with PROTOCOL in rattle/stahl/src/wire.rs.
     enum class Request : std::uint32_t { Campaign = 1, Forget, Route, Build, Play, Save, Load, Walk, Fish, Survey, Minds };
 
     // The game needs a worker before its first campaign. Returns the previous one.

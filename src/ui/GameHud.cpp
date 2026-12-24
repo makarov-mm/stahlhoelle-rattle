@@ -10,8 +10,7 @@
 void HudContext::present(FrameState &state, const GameSession &session, const Scene &scene, const PhotoMode &photo,
                          const std::string &notice) const {
     const auto &station = session.station;
-    const auto &run = session.run;
-    const Vec3 p = session.player.position();
+    const auto &run = station.run;
     const auto level = static_cast<std::size_t>(station.level());
     state.room = room;
     state.lift = station.lift;
@@ -34,15 +33,14 @@ void HudContext::present(FrameState &state, const GameSession &session, const Sc
     }
     state.dead = station.dead;
     state.matchStatus = station.match ? station.match->status() : run.status(station);
-    state.markObjective = run.field() && playing && !station.dead;
-    if (state.markObjective) {
-        const bool showExit = run.loot && ((state.flags & kMapOverview) || run.lockdown());
-        state.objective = showExit ? kArrivals[run.stage].feet : run.target(p);
-    }
+    const bool overview = (state.flags & kMapOverview) != 0;
+    state.markObjective = playing && (run.shopOpen() || (run.field() && !station.dead));
+    if (state.markObjective)
+        state.objective = run.loot && (overview || run.lockdown) ? kArrivals[run.stage].feet : run.goal;
     state.flags &= ~(kBlackout | kFlashlight | kLockdown);
-    if (run.lockdown() && playing)
+    if (run.lockdown && playing)
         state.flags |= kLockdown;
-    if (station.blackout && (playing || photoMode))
+    if (run.dark && (playing || photoMode))
         state.flags |= kBlackout | (run.light ? kFlashlight : 0u);
     state.message = photoMode ? (photo.noticeLife > 0 ? photo.notice : "")
                               : (station.complete || station.dead ? "" : station.message);
@@ -67,17 +65,8 @@ void HudContext::present(FrameState &state, const GameSession &session, const Sc
     }
     if (!photoMode && atTerminal && state.message.empty())
         state.message = "E - SWITCH TERMINAL PAGE";
-    if (state.markObjective) {
-        state.message = run.hint(scene, p);
-        if (run.loot && (state.flags & kMapOverview))
-            state.message = "EVACUATION POINT - E TO EXIT";
-    }
-    if (playing && run.type == GameType::Survival && run.between) {
-        state.objective = run.kiosk;
-        state.markObjective = true;
-        state.message = length(p - run.kiosk) <= 3.f ? "E - OPEN SHOP"
-                                                     : std::format("SHOP  {} M", int(std::ceil(length(p - run.kiosk))));
-    }
+    if (state.markObjective)
+        state.message = run.loot && overview ? "EVACUATION POINT - E TO EXIT" : run.hint();
     state.flags &= ~(kInfected | kTurning);
     if (station.match && station.match->infected(0)) {
         state.flags |= kInfected;

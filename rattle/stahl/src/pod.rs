@@ -1,6 +1,7 @@
 //! Incubators, whose mutants can break out. Coordinates are local to a frame on the floor.
 
 use crate::canvas::{Brush, finish, motion, sound, sway};
+use crate::capsule::mutant;
 use crate::geometry::{TAU, Vec3, cos, high, low, magnitude, sin, vec3};
 use crate::kit::SIDES;
 
@@ -12,6 +13,8 @@ pub const BAY_FRONT: f32 = 1.4;
 const RADIUS: f32 = 0.84; // Of the glass.
 const TEETH: u32 = 20;
 const BUBBLES: u32 = 15;
+/// The models of the mutants.
+const SPECIMENS: [&str; 3] = ["specimen_a07", "specimen_a08", "specimen_a09"];
 
 pub struct Pod {
     pub mature: bool,
@@ -174,7 +177,8 @@ pub fn incubator(b: &mut Brush<'_>, roof: f32, code: &[u8], pod: &Pod) {
     b.light(vec3(0.0, 2.95, 0.66), above, 0.18);
     b.light(vec3(0.0, 0.61, -0.34), below, 0.21);
     b.animate(sway::SPECIMEN, vec3(0.0, 2.0, 0.0), shift + id * 0.31);
-    b.to.specimen(&frame);
+    let mutant = mutant(&b.to.pods[slot as usize]);
+    b.to.model(SPECIMENS[mutant as usize - 1], &frame, 0.8); // The lamps in there are strong.
     b.to.still();
     b.to.end_pod();
 }

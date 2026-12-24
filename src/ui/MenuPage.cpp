@@ -10,7 +10,7 @@
 void MenuPage::present(FrameState &state, const MainMenu &menu, const GameSession &session,
                        std::vector<std::string> lines, const std::string &notice) const {
     const auto &station = session.station;
-    const auto &run = session.run;
+    const auto &run = station.run;
     const auto &records = session.records;
     const bool playing = mode == Mode::Playing, photoMode = mode == Mode::Photo;
     state.menuHeading.clear();

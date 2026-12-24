@@ -15,9 +15,6 @@ constexpr float kGunRight = .37f, kGunLift = .04f, kGunAhead = .2f; // metres fr
 constexpr float kGunYaw = .21f, kGunPitch = .07f;                   // radians it is turned to the right and upwards
 constexpr Vec3 kExhaust{7, 3, .8f};
 
-// By difficulty: the seconds for which only a heavy blow can stop an enemy again, and the player's share of a wound.
-constexpr std::array kBraceTime{0.f, .7f, 1.1f, 1.5f}, kPain{.6f, 1.f, 1.35f, 1.8f};
-
 // The numbers of `message` and `take` in session.rs, and of arms.rs.
 enum class Message : unsigned {
     None,
@@ -37,12 +34,18 @@ enum class Message : unsigned {
     Spoil,
     Turned,
     Fell,
-    Fragged
+    Fragged,
+    Surge,
+    PowerFailure,
+    Supplies
 };
 static_assert(int(Take::Health) == 0 && int(Take::Armour) == 1 && int(Take::Ammo) == 2 && int(Take::Weapon) == 3 &&
               int(Take::Key) == 4 && int(Take::Ward) == 5 && int(Take::Count) == 6);
-// MISSILES and PACKS in session.rs, and MOST_SHOTS in enemies.rs.
-static_assert(kRockets == 6 && kPacks == 12 && kBolts == 8);
+// MISSILES, PACKS and EXHIBITS in session.rs, MOST_SHOTS in enemies.rs, and `exhibit` in hazards.rs.
+static_assert(kRockets == 6 && kPacks == 12 && Scene::exhibitCount == 16 && kBolts == 8);
+static_assert(int(Exhibit::Shop) == 0 && int(Exhibit::Generator) == 1 && int(Exhibit::Container) == 2 &&
+              int(Exhibit::Ring) == 3 && int(Exhibit::Column) == 4 && int(Exhibit::Spark) == 5 &&
+              int(Exhibit::Debris) == 6 && int(Exhibit::Count) == 7);
 static_assert([] {
     constexpr std::array ammo{0, 0, 0, 1, 1, 2, 2, 3}, rounds{0, 1, 2, 1, 2, 1, 1, 1};
     constexpr std::array reload{.48f, .7f, .9f, .1f, .1f, .6f, .85f, .1f};
@@ -83,6 +86,7 @@ struct Station::Sight {
         Breach,
         Flash,
         Scorch,
+        Glow,
         Count
     };
     Kind kind;
@@ -108,19 +112,16 @@ DoorSet Station::lockedDoors() const {
 
 // ---- Messages to the worker ----
 
-rattle::Writer Station::about(Scene &scene, Event event, Vec3 at) {
-    const bool fresh = !game_;
-    if (fresh)
+rattle::Writer Station::about(Scene &scene, Event event) {
+    const bool fresh = !game_ || std::exchange(renewed_, false);
+    if (!game_)
         game_ = std::make_unique<rattle::Ticket>(rattle::Ticket::next());
     rattle::Writer to(rattle::Request::Play);
     to(game_->id(), scene.twin->id(), fresh, std::exchange(scene.game, game_->id()) != game_->id());
     status(to);
-    const auto skill = static_cast<unsigned>(difficulty);
-    to(enemyHealthScale(), enemyHealth_, visibility_, kPain[skill], kBraceTime[skill],
-       shellBox[sectors[sectorAt(at)].level], waves, fieldMission, noMedkits, blackout);
-    // Where the player looks, and the time that the game has skipped, only count in a match.
+    // Where the player looks only counts in a match.
     const Vec3 ahead = match ? scene.placements[scene.slots.body].x : Vec3{};
-    to(std::atan2(ahead.z, ahead.x), match && event == Event::Tick ? match->takeSkipped() : 0.f, event);
+    to(difficulty, std::atan2(ahead.z, ahead.x), event == Event::Tick ? std::exchange(skipped_, 0.f) : 0.f, event);
     return to;
 }
 
@@ -135,6 +136,8 @@ unsigned Station::consult(Scene &scene, const rattle::Writer &request, Player *p
     if (complete && !left)
         message = std::format("ENEMIES {} OF {}    TIME {}:{:02}", tally_.fallen, tally_.all,
                               static_cast<int>(elapsed) / 60, static_cast<int>(elapsed) % 60);
+    if (from.flag())
+        run.read(from);
     const auto sights = readSights(from);
     readScene(from, scene);
     if (from.flag())
@@ -237,12 +240,19 @@ void Station::readScene(rattle::Reader &from, Scene &scene) {
         Box &box = scene.collision.at(scene.firstMovingBox + from.below(spawns.size()));
         from(box.lo, box.hi);
     }
-    // The groups of session.rs.
+    // The groups of session.rs. The exhibits of a challenge come last.
     const auto &slots = scene.slots;
     const std::array<unsigned, 8> groups{slots.enemies, slots.infected, slots.corpses, slots.items,
                                          slots.packs,   slots.props,    slots.rockets, slots.bolts};
     for (auto left = from.count(17); left > 0; --left) {
-        const unsigned slot = groups[from.below(groups.size())] + from.below(scene.placements.size());
+        const auto group = from.below(groups.size() + 1);
+        if (group == groups.size()) {
+            const auto exhibit = from.below(scene.exhibits.size());
+            scene.exhibits[exhibit] = readPlacement(from);
+            ++scene.revision;
+            continue;
+        }
+        const unsigned slot = groups[group] + from.below(scene.placements.size());
         const Placement placement = readPlacement(from);
         if (slot >= scene.placements.size())
             throw std::runtime_error("Number out of range in a reply from the Rattle worker");
@@ -264,9 +274,10 @@ void Station::tick(Scene &scene, Vec3 feet, float dt, Player *player, const Move
     visited.set(sectorAt(feet));
     sinceShot_ += dt;
     updateRig(scene, feet, walked, dt);
+    glows_.clear();
     // Ripples and footprints hold still after the mission, but whatever flies about when the player falls comes down.
     const bool live = !complete && (!dead || match), falls = dead && !match;
-    auto request = about(scene, Event::Tick, feet);
+    auto request = about(scene, Event::Tick);
     request(dt, feet, player != nullptr);
     if (player) {
         player->fields(request);
@@ -282,26 +293,41 @@ void Station::tick(Scene &scene, Vec3 feet, float dt, Player *player, const Move
     light(scene, feet, dt);
 }
 
-void Station::show(Scene &scene) { consult(scene, about(scene, Event::Show, feet_)); }
+void Station::show(Scene &scene) { consult(scene, about(scene, Event::Show)); }
 
-void Station::hurt(Scene &scene, float damage, Vec3 from) {
-    auto request = about(scene, Event::Hurt, feet_);
-    request(damage, from);
+void Station::startRun(Scene &scene, const Trial &chosen, Modifier modifier, unsigned wave) {
+    run = Challenge(chosen);
+    auto request = about(scene, Event::Begin);
+    request(chosen.type, chosen.seed, chosen.stage, modifier, wave - 1, kArrivals[chosen.stage].feet);
     consult(scene, request);
 }
 
-unsigned Station::startWave(Scene &scene, Vec3 player, int stage, unsigned number, bool rush) {
-    waves = true;
-    protection = 2.f;
-    message.clear();
-    auto request = about(scene, Event::Call, player);
-    request(stage, player, number, rush);
-    return consult(scene, request);
+Station::Used Station::use(Scene &scene, Vec3 feet) {
+    auto request = about(scene, Event::Use);
+    request(feet);
+    return static_cast<Used>(consult(scene, request));
+}
+
+bool Station::choose(Scene &scene, int index, Vec3 feet) {
+    auto request = about(scene, Event::Choose);
+    request(index, feet);
+    return consult(scene, request) != 0;
+}
+
+void Station::renew() {
+    Station next;
+    next.game_ = std::move(game_);
+    next.renewed_ = true;
+    next.run = std::move(run);
+    next.loadout = loadout;
+    next.loadout.keys = 0;
+    next.protection = protection;
+    *this = std::move(next);
 }
 
 void Station::startMatch(Scene &scene, int level, unsigned seed, bool infection, ArenaRules rules) {
     match.emplace(infection);
-    auto request = about(scene, Event::Start, kArrivals[level].feet);
+    auto request = about(scene, Event::Start);
     request(level, seed, infection, std::clamp(rules.minutes, 1, 30) - 1,
             std::clamp(rules.bots, 1, Deathmatch::botCount) - 1, std::clamp(rules.skill, 0, 2), kArrivals[level].feet);
     consult(scene, request);
@@ -309,9 +335,9 @@ void Station::startMatch(Scene &scene, int level, unsigned seed, bool infection,
 
 bool Station::fire(Scene &scene, const CameraView &view) {
     const Gun &gun = gunOf(loadout.weapon);
-    if (complete || dead || sinceShot_ < gun.reload * reloadFactor || !loadout.ready(loadout.weapon))
+    if (complete || dead || sinceShot_ < gun.reload * run.reload || !loadout.ready(loadout.weapon))
         return false;
-    auto request = about(scene, Event::Fire, feet_);
+    auto request = about(scene, Event::Fire);
     request(view.eye, view.forward, view.right, view.up);
     if (!consult(scene, request))
         return false;
@@ -390,6 +416,15 @@ void Station::announce(unsigned text, unsigned detail) {
     case Message::Fragged:
         message = std::format("{} FRAGGED {}", name(detail / 8), name(detail % 8));
         break;
+    case Message::Surge:
+        message = "SURGE - ARMOURED PACK";
+        break;
+    case Message::PowerFailure:
+        message = "POWER FAILURE";
+        break;
+    case Message::Supplies:
+        message = "SUPPLY DROP";
+        break;
     default:
         throw std::runtime_error("Unknown message from the Rattle worker");
     }
@@ -434,6 +469,9 @@ void Station::present(Scene &scene, const Sight &sight) {
         mark.z = mark.z * value;
         return scene.place(scene.slots.marks + scene.decal_slot(scene.slots.marks, kMarks, marks_, at), mark);
     }
+    case Sight::Kind::Glow:
+        glows_.emplace_back(at, way);
+        return;
     case Sight::Kind::Count:
         return;
     }
@@ -487,6 +525,8 @@ void Station::light(Scene &scene, Vec3 feet, float dt) {
             const Vec3 at = rotor.lamp(rotor.pose(elapsed));
             glow({{at.x, at.y, at.z, .19f}, {12, 3.8f, .8f, 0}, {.y = 1}});
         }
+    for (const auto &[at, rgb] : glows_)
+        glow({{at.x, at.y, at.z, .13f}, {rgb.x, rgb.y, rgb.z, 0}, {}});
 }
 
 float Station::soundTransmission(const Scene &scene, Vec3 source, Vec3 listener) const {

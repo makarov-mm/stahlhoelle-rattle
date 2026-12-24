@@ -147,6 +147,35 @@ impl Kit {
         best
     }
 
+    /// Adds a box of each kind of ammunition.
+    pub fn supply(&mut self) {
+        for ammo in 0..AMMO {
+            let (some, most) = SUPPLIES[ammo];
+            let sum = self.rounds[ammo] + some;
+            self.rounds[ammo] = if sum < most { sum } else { most };
+        }
+    }
+
+    /// Whether he can't carry any more ammunition.
+    pub fn full(&self) -> bool {
+        for ammo in 0..AMMO {
+            if self.rounds[ammo] < SUPPLIES[ammo].1 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The weakest weapon that he doesn't have.
+    pub fn missing(&self) -> Option<usize> {
+        for weapon in 0..weapon::COUNT {
+            if !self.owned[weapon] {
+                return Some(weapon);
+            }
+        }
+        None
+    }
+
     /// Picks up an item, if it is of any use. Returns whether it was.
     pub fn take(&mut self, item: u32) -> bool {
         if item == item::HEALTH && self.health < FULL_HEALTH {
